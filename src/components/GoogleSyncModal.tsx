@@ -1,0 +1,571 @@
+import React, { useEffect, useState } from 'react';
+import { User } from 'firebase/auth';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  CloudDownload,
+  CloudUpload,
+  FileSpreadsheet,
+  LogOut,
+  RefreshCw,
+  Search,
+  X,
+} from 'lucide-react';
+import {
+  AuthExpiredError,
+  DriveSpreadsheetFile,
+  fetchSpreadsheetMetadata,
+  listUserSpreadsheets,
+  pullLedgerFromSpreadsheet,
+  PullSyncResult,
+  pushLedgerToSpreadsheet,
+  resolveSemurniSheetMapping,
+  SpreadsheetMeta,
+} from '../services/googleSheetsSync';
+import { LedgerState } from '../types/ledger';
+import { formatDateID } from '../utils/formatters';
+import { MagneticButton } from './MagneticButton';
+
+interface GoogleSyncModalProps {
+  open: boolean;
+  onClose: () => void;
+  user: User | null;
+  accessToken: string | null;
+  isSigningIn: boolean;
+  authNotice: string | null;
+  onSignIn: () => Promise<void>;
+  onSignOut: () => Promise<void>;
+  onAuthExpired: () => void;
+  linkedSpreadsheet: SpreadsheetMeta | null;
+  onLinkSpreadsheet: (meta: SpreadsheetMeta | null) => void;
+  state: LedgerState;
+  onApplyPulledState: (result: PullSyncResult, spreadsheetTitle: string) => void;
+  onPushComplete: (summary: string[], spreadsheetTitle: string) => void;
+}
+
+function OfficialGoogleSignInButton({
+  onClick,
+  disabled,
+  label = 'Sign in with Google',
+}: {
+  onClick: () => void;
+  disabled?: boolean;
+  label?: string;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      className="inline-flex h-11 items-center justify-center gap-3 rounded-lg border border-[#DADCE0] bg-white px-5 text-[14px] font-semibold text-[#1F1F1F] shadow-sm transition hover:bg-[#F8F9FA] hover:shadow disabled:cursor-not-allowed disabled:opacity-60"
+    >
+      <svg
+        version="1.1"
+        xmlns="http://www.w3.org/2000/svg"
+        viewBox="0 0 48 48"
+        className="h-5 w-5 shrink-0"
+        aria-hidden="true"
+      >
+        <path
+          fill="#EA4335"
+          d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
+        />
+        <path
+          fill="#4285F4"
+          d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
+        />
+        <path
+          fill="#FBBC05"
+          d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
+        />
+        <path
+          fill="#34A853"
+          d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
+        />
+      </svg>
+      <span>{label}</span>
+    </button>
+  );
+}
+
+export function GoogleSyncModal({
+  open,
+  onClose,
+  user,
+  accessToken,
+  isSigningIn,
+  authNotice,
+  onSignIn,
+  onSignOut,
+  onAuthExpired,
+  linkedSpreadsheet,
+  onLinkSpreadsheet,
+  state,
+  onApplyPulledState,
+  onPushComplete,
+}: GoogleSyncModalProps) {
+  const [searchQuery, setSearchQuery] = useState('');
+  const [files, setFiles] = useState<DriveSpreadsheetFile[]>([]);
+  const [loadingFiles, setLoadingFiles] = useState(false);
+  const [busyAction, setBusyAction] = useState<'select' | 'pull' | 'push' | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const [pendingConfirm, setPendingConfirm] = useState<'pull' | 'push' | null>(null);
+  const [manualId, setManualId] = useState('');
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (pendingConfirm) setPendingConfirm(null);
+        else onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, pendingConfirm, onClose]);
+
+  const loadFiles = async (term = searchQuery) => {
+    if (!accessToken) return;
+    setLoadingFiles(true);
+    setError(null);
+    try {
+      const list = await listUserSpreadsheets(accessToken, term);
+      setFiles(list);
+    } catch (err) {
+      if (err instanceof AuthExpiredError) {
+        onAuthExpired();
+      } else {
+        setError(err instanceof Error ? err.message : 'Gagal memuat daftar Google Spreadsheet.');
+      }
+    } finally {
+      setLoadingFiles(false);
+    }
+  };
+
+  useEffect(() => {
+    if (open && accessToken && !linkedSpreadsheet) {
+      void loadFiles('');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, accessToken]);
+
+  if (!open) return null;
+
+  const handleSelectSpreadsheet = async (rawIdOrUrl: string) => {
+    if (!accessToken) return;
+    const urlMatch = rawIdOrUrl.match(/\/spreadsheets\/d\/([a-zA-Z0-9-_]+)/);
+    const id = urlMatch ? urlMatch[1] : rawIdOrUrl.trim();
+    if (!id) {
+      setError('Masukkan ID atau tautan Google Spreadsheet yang valid.');
+      return;
+    }
+    setBusyAction('select');
+    setError(null);
+    setSuccessMsg(null);
+    try {
+      const meta = await fetchSpreadsheetMetadata(accessToken, id);
+      onLinkSpreadsheet(meta);
+      setManualId('');
+    } catch (err) {
+      if (err instanceof AuthExpiredError) {
+        onAuthExpired();
+      } else {
+        setError(
+          err instanceof Error
+            ? err.message
+            : 'Tidak dapat membuka spreadsheet tersebut. Pastikan izin akses aktif.'
+        );
+      }
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const executePull = async () => {
+    if (!accessToken || !linkedSpreadsheet) return;
+    setPendingConfirm(null);
+    setBusyAction('pull');
+    setError(null);
+    setSuccessMsg(null);
+    try {
+      const res = await pullLedgerFromSpreadsheet(
+        accessToken,
+        linkedSpreadsheet.spreadsheetId,
+        linkedSpreadsheet.sheetTitles
+      );
+      onApplyPulledState(res, linkedSpreadsheet.title);
+      setSuccessMsg(`Data berhasil ditarik dari "${linkedSpreadsheet.title}": ${res.summary.join(' · ')}`);
+    } catch (err) {
+      if (err instanceof AuthExpiredError) {
+        onAuthExpired();
+      } else {
+        setError(err instanceof Error ? err.message : 'Gagal menarik data dari Google Sheets.');
+      }
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const executePush = async () => {
+    if (!accessToken || !linkedSpreadsheet) return;
+    setPendingConfirm(null);
+    setBusyAction('push');
+    setError(null);
+    setSuccessMsg(null);
+    try {
+      const summary = await pushLedgerToSpreadsheet(
+        accessToken,
+        linkedSpreadsheet.spreadsheetId,
+        linkedSpreadsheet.sheetTitles,
+        state
+      );
+      onPushComplete(summary, linkedSpreadsheet.title);
+      setSuccessMsg(`Data berhasil dikirim ke "${linkedSpreadsheet.title}": ${summary.join(' · ')}`);
+    } catch (err) {
+      if (err instanceof AuthExpiredError) {
+        onAuthExpired();
+      } else {
+        setError(err instanceof Error ? err.message : 'Gagal mengirim data ke Google Sheets.');
+      }
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const mapping = linkedSpreadsheet
+    ? resolveSemurniSheetMapping(linkedSpreadsheet.sheetTitles)
+    : null;
+
+  return (
+    <div
+      className="fixed inset-0 z-[75] flex items-center justify-center bg-[#16120B]/65 p-4 backdrop-blur-[2px]"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Sinkronisasi Google Drive & Google Sheets"
+      onClick={onClose}
+    >
+      <div
+        className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-[#E6DFD0] bg-white shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-start justify-between gap-3 border-b border-[#EFE8DA] bg-[#FAF7F0] px-5 py-4">
+          <div className="flex items-center gap-2.5">
+            <FileSpreadsheet className="h-5 w-5 text-[#16794B]" />
+            <div>
+              <h2 className="text-[16px] font-bold text-[#1A1610]">
+                Sinkronisasi Google Drive &amp; Sheets
+              </h2>
+              <p className="text-[12px] text-[#6B5F49]">
+                Hubungkan spreadsheet Semurni Grand Wisata yang sudah ada untuk tarik &amp; kirim data langsung.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Tutup dialog"
+            className="rounded-lg p-1.5 text-[#6B5F49] hover:bg-[#EAE2D1]"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="table-scroll overflow-y-auto px-5 py-5">
+          {!user || !accessToken ? (
+            <div className="rounded-2xl border border-[#E6DFD0] bg-[#FDFBF7] px-6 py-10 text-center">
+              <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-xl bg-[#EEF6F1] text-[#16794B]">
+                <FileSpreadsheet className="h-6 w-6" />
+              </div>
+              <h3 className="text-[16px] font-bold text-[#1A1610]">
+                Hubungkan Akun Google Anda
+              </h3>
+              <p className="mx-auto mt-1.5 max-w-md text-[13px] leading-relaxed text-[#5C513D]">
+                Masuk dengan Google untuk mencari file spreadsheet di <strong>Google Drive</strong>{' '}
+                serta membaca dan memperbarui sheet Semurni Grand Wisata di <strong>Google Sheets</strong>.
+              </p>
+              {authNotice && (
+                <p className="mx-auto mt-3 max-w-md rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[12px] text-amber-900">
+                  {authNotice}
+                </p>
+              )}
+              <div className="mt-5 flex justify-center">
+                <OfficialGoogleSignInButton
+                  onClick={() => void onSignIn()}
+                  disabled={isSigningIn}
+                  label={isSigningIn ? 'Menghubungkan...' : 'Sign in with Google'}
+                />
+              </div>
+              <p className="mt-4 text-[11px] text-[#8A7C64]">
+                Data lokal Anda tetap aman dan tidak akan berubah sebelum Anda menekan tombol konfirmasi tarik data.
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-4">
+              {/* Signed-in account bar */}
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E6DFD0] bg-[#FAF7F0] px-4 py-2.5 text-[12.5px]">
+                <div className="min-w-0">
+                  <p className="truncate font-bold text-[#1A1610]">
+                    {user.displayName || user.email}
+                  </p>
+                  <p className="truncate text-[11px] text-[#6B5F49]">{user.email}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void onSignOut()}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#DED6C5] bg-white px-3 text-[12px] font-semibold text-[#5C513D] hover:bg-[#EFE8DA]"
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                  Keluar
+                </button>
+              </div>
+
+              {error && (
+                <div className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-[12.5px] text-[#B91C1C]">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span className="flex-1">{error}</span>
+                </div>
+              )}
+
+              {successMsg && (
+                <div className="flex items-start gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-[12.5px] text-[#16794B]">
+                  <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span className="flex-1">{successMsg}</span>
+                </div>
+              )}
+
+              {pendingConfirm ? (
+                <div className="space-y-3 rounded-xl border-2 border-[#C99B34] bg-[#FCF8EE] p-4">
+                  <div className="flex items-start gap-2.5">
+                    <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-[#9F710F]" />
+                    <div>
+                      <h4 className="text-[14px] font-bold text-[#1A1610]">
+                        {pendingConfirm === 'pull'
+                          ? `Tarik & Ganti Data Lokal dari "${linkedSpreadsheet?.title}"?`
+                          : `Perbarui Spreadsheet "${linkedSpreadsheet?.title}" di Google Sheets?`}
+                      </h4>
+                      <p className="mt-1 text-[12.5px] leading-relaxed text-[#4B4131]">
+                        {pendingConfirm === 'pull'
+                          ? 'Semua data pada tab yang cocok (Rekapan Pembelian, Catatan Masak, Stock LM, Silver King, Pengeluaran Cash, dan Bekasi) akan dimuat dari Google Sheets dan menggantikan data lokal saat ini.'
+                          : `Seluruh baris data saat ini (${state.purchases.length} pembelian, ${state.catatanMasak.length} masak, ${state.stockLM.length} LM, ${state.stockSilver.length} Silver, ${state.pengeluaranCash.length} cash, ${state.pengeluaranBekasi.length} bekasi) akan ditulis ulang ke tab yang cocok pada spreadsheet Google Anda.`}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setPendingConfirm(null)}
+                      className="h-9 rounded-lg border border-[#DED6C5] bg-white px-4 text-[12.5px] font-semibold text-[#3C3325]"
+                    >
+                      Batal
+                    </button>
+                    <MagneticButton
+                      onClick={() =>
+                        void (pendingConfirm === 'pull' ? executePull() : executePush())
+                      }
+                      className={`h-9 rounded-lg px-4 text-[12.5px] font-bold text-white ${
+                        pendingConfirm === 'pull'
+                          ? 'bg-[#16794B] hover:bg-[#146A42]'
+                          : 'bg-[#B88719] hover:bg-[#9F710F]'
+                      }`}
+                    >
+                      {pendingConfirm === 'pull'
+                        ? 'Ya, Tarik dari Sheets'
+                        : 'Ya, Kirim ke Sheets'}
+                    </MagneticButton>
+                  </div>
+                </div>
+              ) : linkedSpreadsheet ? (
+                <div className="space-y-4">
+                  <div className="rounded-xl border border-[#DED6C5] bg-[#FDFBF7] p-4">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div>
+                        <p className="text-[11px] font-semibold uppercase tracking-wide text-[#7D7058]">
+                          Spreadsheet Terhubung
+                        </p>
+                        <p className="mt-0.5 text-[15px] font-bold text-[#1A1610]">
+                          {linkedSpreadsheet.title}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onLinkSpreadsheet(null);
+                          setSuccessMsg(null);
+                          void loadFiles('');
+                        }}
+                        className="rounded-lg border border-[#DED6C5] bg-white px-2.5 py-1 text-[11.5px] font-semibold text-[#5C513D] hover:bg-[#EFE8DA]"
+                      >
+                        Ganti File
+                      </button>
+                    </div>
+
+                    {mapping && (
+                      <div className="mt-3 grid grid-cols-1 gap-1.5 border-t border-[#EAE2D1] pt-3 text-[12px] sm:grid-cols-2">
+                        {(
+                          [
+                            ['1. Rekapan Pembelian', mapping.rekapan],
+                            ['2. Asumsi Masak (Otomatis)', mapping.asumsi],
+                            ['3. Catatan Masak', mapping.catatan],
+                            ['4. Stock LM', mapping.stockLM],
+                            ['5. Stock Silver King', mapping.stockSilver],
+                            ['6. Pengeluaran Cash', mapping.cash],
+                            ['7. Pengeluaran Bekasi', mapping.bekasi],
+                          ] as const
+                        ).map(([label, matched]) => (
+                          <div
+                            key={label}
+                            className="flex items-center justify-between gap-2 rounded-lg bg-white px-2.5 py-1.5 ring-1 ring-[#EAE2D1]"
+                          >
+                            <span className="text-[#5C513D]">{label}</span>
+                            <span
+                              className={`truncate text-[11px] font-bold ${
+                                matched ? 'text-[#16794B]' : 'text-[#A0947D]'
+                              }`}
+                            >
+                              {matched || 'Tidak ditemukan'}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <MagneticButton
+                      onClick={() => setPendingConfirm('pull')}
+                      disabled={busyAction !== null}
+                      className="flex h-11 items-center justify-center gap-2 rounded-xl bg-[#16794B] px-4 text-[13px] font-bold text-white hover:bg-[#146A42] disabled:opacity-60"
+                    >
+                      <CloudDownload className="h-4 w-4" />
+                      {busyAction === 'pull' ? 'Menarik data...' : 'Tarik Data dari Sheets'}
+                    </MagneticButton>
+                    <MagneticButton
+                      onClick={() => setPendingConfirm('push')}
+                      disabled={busyAction !== null}
+                      className="flex h-11 items-center justify-center gap-2 rounded-xl bg-[#B88719] px-4 text-[13px] font-bold text-white hover:bg-[#9F710F] disabled:opacity-60"
+                    >
+                      <CloudUpload className="h-4 w-4" />
+                      {busyAction === 'push' ? 'Mengirim data...' : 'Kirim Data ke Sheets'}
+                    </MagneticButton>
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  {/* Search spreadsheets in Google Drive */}
+                  <div>
+                    <label
+                      htmlFor="drive-search"
+                      className="mb-1 block text-[12px] font-bold text-[#1A1610]"
+                    >
+                      Pilih Spreadsheet dari Google Drive
+                    </label>
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        void loadFiles(searchQuery);
+                      }}
+                      className="flex gap-2"
+                    >
+                      <div className="relative flex-1">
+                        <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#9A8C72]" />
+                        <input
+                          id="drive-search"
+                          type="text"
+                          value={searchQuery}
+                          onChange={(e) => setSearchQuery(e.target.value)}
+                          placeholder="Cari nama file (misal: SEMURNI)..."
+                          className="h-9 w-full rounded-lg border border-[#DED6C5] bg-[#FDFBF7] pl-9 pr-3 text-[12.5px] focus:border-[#B88719] focus:outline-none"
+                        />
+                      </div>
+                      <button
+                        type="submit"
+                        disabled={loadingFiles}
+                        className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#16120B] px-3.5 text-[12px] font-bold text-[#F4D078] hover:bg-[#2A2215]"
+                      >
+                        <RefreshCw className={`h-3.5 w-3.5 ${loadingFiles ? 'animate-spin' : ''}`} />
+                        Cari
+                      </button>
+                    </form>
+                  </div>
+
+                  <div className="table-scroll max-h-[240px] space-y-1.5 overflow-y-auto rounded-xl border border-[#E6DFD0] bg-[#FDFBF7] p-2">
+                    {loadingFiles ? (
+                      <div className="space-y-2 p-2">
+                        {[1, 2, 3].map((k) => (
+                          <div
+                            key={k}
+                            className="h-12 animate-pulse rounded-lg bg-[#EDE6D6]"
+                          />
+                        ))}
+                      </div>
+                    ) : files.length === 0 ? (
+                      <p className="px-3 py-8 text-center text-[12.5px] text-[#7D7058]">
+                        Tidak ditemukan Google Spreadsheet yang cocok di Drive Anda.
+                      </p>
+                    ) : (
+                      files.map((file) => (
+                        <button
+                          key={file.id}
+                          type="button"
+                          disabled={busyAction !== null}
+                          onClick={() => void handleSelectSpreadsheet(file.id)}
+                          className="flex w-full items-center justify-between gap-3 rounded-lg bg-white px-3.5 py-2.5 text-left ring-1 ring-[#EAE2D1] transition hover:bg-[#FCF6E6] hover:ring-[#C99B34]"
+                        >
+                          <div className="flex min-w-0 items-center gap-2.5">
+                            <FileSpreadsheet className="h-4 w-4 shrink-0 text-[#16794B]" />
+                            <span className="truncate text-[13px] font-semibold text-[#1A1610]">
+                              {file.name}
+                            </span>
+                          </div>
+                          {file.modifiedTime && (
+                            <span className="font-num shrink-0 text-[11px] text-[#7D7058]">
+                              {formatDateID(file.modifiedTime.slice(0, 10))}
+                            </span>
+                          )}
+                        </button>
+                      ))
+                    )}
+                  </div>
+
+                  {/* Paste URL / ID fallback */}
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      void handleSelectSpreadsheet(manualId);
+                    }}
+                    className="border-t border-[#EFE8DA] pt-3"
+                  >
+                    <label
+                      htmlFor="sheet-url-input"
+                      className="mb-1 block text-[11.5px] font-semibold text-[#5C513D]"
+                    >
+                      Atau tempel tautan / ID Google Spreadsheet
+                    </label>
+                    <div className="flex gap-2">
+                      <input
+                        id="sheet-url-input"
+                        type="text"
+                        value={manualId}
+                        onChange={(e) => setManualId(e.target.value)}
+                        placeholder="https://docs.google.com/spreadsheets/d/..."
+                        className="h-9 flex-1 rounded-lg border border-[#DED6C5] bg-[#FDFBF7] px-3 text-[12px] focus:border-[#B88719] focus:outline-none"
+                      />
+                      <button
+                        type="submit"
+                        disabled={busyAction !== null || !manualId.trim()}
+                        className="h-9 rounded-lg border border-[#DED6C5] bg-[#F5F1E8] px-3.5 text-[12px] font-bold text-[#1A1610] hover:bg-[#EAE2D1] disabled:opacity-50"
+                      >
+                        Hubungkan
+                      </button>
+                    </div>
+                  </form>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

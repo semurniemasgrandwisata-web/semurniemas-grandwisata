@@ -1,0 +1,208 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private profile data (PII isolated) for an authenticated Semurni Grand Wisata user.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 254 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "photoURL": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "email", "displayName", "createdAt", "updatedAt"]
+    },
+    "LedgerSettings": {
+      "title": "LedgerSettings",
+      "description": "Per-user Asumsi Masak simulation parameters and linked Google Sheet metadata.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "hargaEmas24kPerGram": { "type": "number" },
+        "biayaMasakPerGram": { "type": "number" },
+        "susutMasakPersen": { "type": "number" },
+        "linkedSpreadsheetId": { "type": "string", "maxLength": 200 },
+        "linkedSpreadsheetTitle": { "type": "string", "maxLength": 240 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "hargaEmas24kPerGram", "biayaMasakPerGram", "susutMasakPersen", "createdAt", "updatedAt"]
+    },
+    "GoldPurchase": {
+      "title": "GoldPurchase",
+      "description": "Row in Sheet 1 (Rekapan Pembelian Emas).",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "no": { "type": "integer" },
+        "tanggal": { "type": "string", "maxLength": 20 },
+        "kode": { "type": "string", "maxLength": 80 },
+        "kadar": { "type": "string", "maxLength": 60 },
+        "beratKotor": { "type": "number" },
+        "beratBersih": { "type": "number" },
+        "selisihBatu": { "type": "number" },
+        "kategori": { "type": "string", "maxLength": 80 },
+        "nominal": { "type": "number" },
+        "pembayaranCash": { "type": "number" },
+        "pembayaranTransferAdmin": { "type": "number" },
+        "nominalJualOP": { "type": "number" },
+        "kodeMasak": { "type": "string", "maxLength": 40 },
+        "bank": { "type": "string", "maxLength": 60 },
+        "namaRekening": { "type": "string", "maxLength": 120 },
+        "nomorRekening": { "type": "string", "maxLength": 80 },
+        "rekeningPengirim": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId", "no", "tanggal", "kode", "kadar", "beratKotor", "beratBersih",
+        "selisihBatu", "kategori", "nominal", "pembayaranCash", "pembayaranTransferAdmin",
+        "nominalJualOP", "kodeMasak", "bank", "namaRekening", "nomorRekening",
+        "rekeningPengirim", "createdAt", "updatedAt"
+      ]
+    },
+    "CatatanMasak": {
+      "title": "CatatanMasak",
+      "description": "Row in Sheet 3 (Catatan Masak).",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "no": { "type": "integer" },
+        "tanggal": { "type": "string", "maxLength": 20 },
+        "kodeMasak": { "type": "string", "maxLength": 40 },
+        "beratMasuk": { "type": "number" },
+        "beratHasil24k": { "type": "number" },
+        "susutGram": { "type": "number" },
+        "susutPersen": { "type": "number" },
+        "modalEmas": { "type": "number" },
+        "biayaMasak": { "type": "number" },
+        "hargaJualPerGram": { "type": "number" },
+        "totalPenjualan": { "type": "number" },
+        "labaBersih": { "type": "number" },
+        "pembeli": { "type": "string", "maxLength": 120 },
+        "keterangan": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId", "no", "tanggal", "kodeMasak", "beratMasuk", "beratHasil24k",
+        "susutGram", "susutPersen", "modalEmas", "biayaMasak", "hargaJualPerGram",
+        "totalPenjualan", "labaBersih", "pembeli", "keterangan", "createdAt", "updatedAt"
+      ]
+    },
+    "StockItem": {
+      "title": "StockItem",
+      "description": "Inventory item in Sheet 4 (Stock LM) or Sheet 5 (Stock Silver King).",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "kind": { "type": "string", "enum": ["LM", "SILVER"] },
+        "no": { "type": "integer" },
+        "tanggalBeli": { "type": "string", "maxLength": 20 },
+        "kode": { "type": "string", "maxLength": 80 },
+        "brand": { "type": "string", "maxLength": 100 },
+        "tahunSeri": { "type": "string", "maxLength": 100 },
+        "beratGram": { "type": "number" },
+        "kadar": { "type": "string", "maxLength": 60 },
+        "hargaBeliPerGram": { "type": "number" },
+        "nominalBeli": { "type": "number" },
+        "supplier": { "type": "string", "maxLength": 120 },
+        "status": { "type": "string", "enum": ["TERSEDIA", "TERJUAL"] },
+        "tanggalJual": { "type": "string", "maxLength": 20 },
+        "hargaJualPerGram": { "type": "number" },
+        "nominalJual": { "type": "number" },
+        "namaPembeli": { "type": "string", "maxLength": 120 },
+        "metodeBayarJual": { "type": "string", "maxLength": 60 },
+        "nomorNotaJual": { "type": "string", "maxLength": 80 },
+        "laba": { "type": "number" },
+        "sourcePurchaseId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId", "kind", "no", "tanggalBeli", "kode", "brand", "tahunSeri",
+        "beratGram", "kadar", "hargaBeliPerGram", "nominalBeli", "supplier",
+        "status", "createdAt", "updatedAt"
+      ]
+    },
+    "ExpenseEntry": {
+      "title": "ExpenseEntry",
+      "description": "Operational expense row in Sheet 6 (Cash) or Sheet 7 (Bekasi).",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "no": { "type": "integer" },
+        "tanggal": { "type": "string", "maxLength": 20 },
+        "kodeNota": { "type": "string", "maxLength": 80 },
+        "kategori": { "type": "string", "maxLength": 80 },
+        "keterangan": { "type": "string", "maxLength": 300 },
+        "penerima": { "type": "string", "maxLength": 120 },
+        "nominal": { "type": "number" },
+        "catatan": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId", "no", "tanggal", "kodeNota", "kategori", "keterangan",
+        "penerima", "nominal", "catatan", "createdAt", "updatedAt"
+      ]
+    },
+    "AiInsightLog": {
+      "title": "AiInsightLog",
+      "description": "Saved summary from document analysis or live Google Search market check (no binary files).",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "kind": { "type": "string", "enum": ["DOC_ANALYSIS", "MARKET_SEARCH"] },
+        "title": { "type": "string", "maxLength": 200 },
+        "prompt": { "type": "string", "maxLength": 1000 },
+        "summary": { "type": "string", "maxLength": 15000 },
+        "sourceCount": { "type": "integer" },
+        "fileMimeType": { "type": "string", "maxLength": 140 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "kind", "title", "prompt", "summary", "sourceCount", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/private/{profileId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Isolated private PII profile document (profileId='profile') readable and writable only by the owner."
+    },
+    "/users/{userId}/meta/{settingId}": {
+      "schema": { "$ref": "#/entities/LedgerSettings" },
+      "description": "User Asumsi Masak parameters and linked spreadsheet metadata (settingId='settings')."
+    },
+    "/users/{userId}/purchases/{purchaseId}": {
+      "schema": { "$ref": "#/entities/GoldPurchase" },
+      "description": "User Sheet 1 gold purchase records."
+    },
+    "/users/{userId}/catatanMasak/{entryId}": {
+      "schema": { "$ref": "#/entities/CatatanMasak" },
+      "description": "User Sheet 3 smelting realization logs."
+    },
+    "/users/{userId}/stockLM/{itemId}": {
+      "schema": { "$ref": "#/entities/StockItem" },
+      "description": "User Sheet 4 Logam Mulia inventory."
+    },
+    "/users/{userId}/stockSilver/{itemId}": {
+      "schema": { "$ref": "#/entities/StockItem" },
+      "description": "User Sheet 5 Silver King inventory."
+    },
+    "/users/{userId}/pengeluaranCash/{expenseId}": {
+      "schema": { "$ref": "#/entities/ExpenseEntry" },
+      "description": "User Sheet 6 cash operational expenses."
+    },
+    "/users/{userId}/pengeluaranBekasi/{expenseId}": {
+      "schema": { "$ref": "#/entities/ExpenseEntry" },
+      "description": "User Sheet 7 Bekasi branch expenses."
+    },
+    "/users/{userId}/aiLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AiInsightLog" },
+      "description": "User saved document analysis and live market search summaries."
+    }
+  }
+}

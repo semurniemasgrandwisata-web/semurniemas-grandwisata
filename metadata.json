@@ -1,0 +1,6 @@
+{
+  "name": "Semurni Grand Wisata — Ledger & Dashboard",
+  "description": "Aplikasi web manajemen pembelian emas, asumsi masak, catatan masak, stock LM & Silver King, serta pengeluaran operasional Semurni Grand Wisata terintegrasi ekspor Google Apps Script.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

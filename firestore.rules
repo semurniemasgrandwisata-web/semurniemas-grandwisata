@@ -1,0 +1,422 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Pillar 0: Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---- Reusable Hardened Primitives ----
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isOptString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isOptNumber(data, key, minVal) {
+      return !(key in data) || ((data[key] is number) && data[key] >= minVal);
+    }
+
+    function isStr(data, key, maxLen) {
+      return (key in data) && data[key] is string && data[key].size() <= maxLen;
+    }
+
+    function isNonNegNum(data, key) {
+      return (key in data) && (data[key] is number) && data[key] >= 0;
+    }
+
+    function isNum(data, key) {
+      return (key in data) && (data[key] is number);
+    }
+
+    function isNonNegInt(data, key) {
+      return (key in data) && (data[key] is int) && data[key] >= 0;
+    }
+
+    function hasImmutableCreateMeta(data, userId) {
+      return data.ownerId == userId
+        && data.createdAt == request.time
+        && data.updatedAt == request.time;
+    }
+
+    function hasValidUpdateMeta(userId) {
+      return incoming().ownerId == existing().ownerId
+        && incoming().ownerId == userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+    }
+
+    // ---- Validation Blueprints (called on BOTH create & update) ----
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['ownerId', 'email', 'displayName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'email', 'displayName', 'photoURL', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == userId && isValidId(data.ownerId)
+        && isStr(data, 'email', 254) && data.email.size() >= 3
+        && isStr(data, 'displayName', 120)
+        && isOptString(data, 'photoURL', 500)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLedgerSettings(data, userId) {
+      return data.keys().hasAll(['ownerId', 'hargaEmas24kPerGram', 'biayaMasakPerGram', 'susutMasakPersen', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'hargaEmas24kPerGram', 'biayaMasakPerGram', 'susutMasakPersen', 'linkedSpreadsheetId', 'linkedSpreadsheetTitle', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == userId && isValidId(data.ownerId)
+        && isNonNegNum(data, 'hargaEmas24kPerGram')
+        && isNonNegNum(data, 'biayaMasakPerGram')
+        && isNonNegNum(data, 'susutMasakPersen') && data.susutMasakPersen <= 100
+        && isOptString(data, 'linkedSpreadsheetId', 200)
+        && isOptString(data, 'linkedSpreadsheetTitle', 240)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidGoldPurchase(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'no', 'tanggal', 'kode', 'kadar', 'beratKotor', 'beratBersih',
+          'selisihBatu', 'kategori', 'nominal', 'pembayaranCash', 'pembayaranTransferAdmin',
+          'nominalJualOP', 'kodeMasak', 'bank', 'namaRekening', 'nomorRekening',
+          'rekeningPengirim', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'no', 'tanggal', 'kode', 'kadar', 'beratKotor', 'beratBersih',
+          'selisihBatu', 'kategori', 'nominal', 'pembayaranCash', 'pembayaranTransferAdmin',
+          'nominalJualOP', 'kodeMasak', 'bank', 'namaRekening', 'nomorRekening',
+          'rekeningPengirim', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == userId && isValidId(data.ownerId)
+        && isNonNegInt(data, 'no')
+        && isStr(data, 'tanggal', 20)
+        && isStr(data, 'kode', 80)
+        && isStr(data, 'kadar', 60)
+        && isNonNegNum(data, 'beratKotor')
+        && isNonNegNum(data, 'beratBersih')
+        && isNonNegNum(data, 'selisihBatu')
+        && isStr(data, 'kategori', 80)
+        && isNonNegNum(data, 'nominal')
+        && isNonNegNum(data, 'pembayaranCash')
+        && isNonNegNum(data, 'pembayaranTransferAdmin')
+        && isNonNegNum(data, 'nominalJualOP')
+        && isStr(data, 'kodeMasak', 40)
+        && isStr(data, 'bank', 60)
+        && isStr(data, 'namaRekening', 120)
+        && isStr(data, 'nomorRekening', 80)
+        && isStr(data, 'rekeningPengirim', 120)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCatatanMasak(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'no', 'tanggal', 'kodeMasak', 'beratMasuk', 'beratHasil24k',
+          'susutGram', 'susutPersen', 'modalEmas', 'biayaMasak', 'hargaJualPerGram',
+          'totalPenjualan', 'labaBersih', 'pembeli', 'keterangan', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'no', 'tanggal', 'kodeMasak', 'beratMasuk', 'beratHasil24k',
+          'susutGram', 'susutPersen', 'modalEmas', 'biayaMasak', 'hargaJualPerGram',
+          'totalPenjualan', 'labaBersih', 'pembeli', 'keterangan', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == userId && isValidId(data.ownerId)
+        && isNonNegInt(data, 'no')
+        && isStr(data, 'tanggal', 20)
+        && isStr(data, 'kodeMasak', 40)
+        && isNonNegNum(data, 'beratMasuk')
+        && isNonNegNum(data, 'beratHasil24k')
+        && isNum(data, 'susutGram')
+        && isNum(data, 'susutPersen')
+        && isNonNegNum(data, 'modalEmas')
+        && isNonNegNum(data, 'biayaMasak')
+        && isNonNegNum(data, 'hargaJualPerGram')
+        && isNonNegNum(data, 'totalPenjualan')
+        && isNum(data, 'labaBersih')
+        && isStr(data, 'pembeli', 120)
+        && isStr(data, 'keterangan', 300)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStockItem(data, userId, expectedKind) {
+      return data.keys().hasAll([
+          'ownerId', 'kind', 'no', 'tanggalBeli', 'kode', 'brand', 'tahunSeri',
+          'beratGram', 'kadar', 'hargaBeliPerGram', 'nominalBeli', 'supplier',
+          'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'kind', 'no', 'tanggalBeli', 'kode', 'brand', 'tahunSeri',
+          'beratGram', 'kadar', 'hargaBeliPerGram', 'nominalBeli', 'supplier',
+          'status', 'tanggalJual', 'hargaJualPerGram', 'nominalJual',
+          'namaPembeli', 'metodeBayarJual', 'nomorNotaJual', 'laba',
+          'sourcePurchaseId', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == userId && isValidId(data.ownerId)
+        && data.kind == expectedKind
+        && isNonNegInt(data, 'no')
+        && isStr(data, 'tanggalBeli', 20)
+        && isStr(data, 'kode', 80)
+        && isStr(data, 'brand', 100)
+        && isStr(data, 'tahunSeri', 100)
+        && isNonNegNum(data, 'beratGram')
+        && isStr(data, 'kadar', 60)
+        && isNonNegNum(data, 'hargaBeliPerGram')
+        && isNonNegNum(data, 'nominalBeli')
+        && isStr(data, 'supplier', 120)
+        && data.status in ['TERSEDIA', 'TERJUAL']
+        && isOptString(data, 'tanggalJual', 20)
+        && isOptNumber(data, 'hargaJualPerGram', 0)
+        && isOptNumber(data, 'nominalJual', 0)
+        && isOptString(data, 'namaPembeli', 120)
+        && isOptString(data, 'metodeBayarJual', 60)
+        && isOptString(data, 'nomorNotaJual', 80)
+        && (!('laba' in data) || data.laba is number)
+        && isOptString(data, 'sourcePurchaseId', 128)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidExpenseEntry(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'no', 'tanggal', 'kodeNota', 'kategori', 'keterangan',
+          'penerima', 'nominal', 'catatan', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'no', 'tanggal', 'kodeNota', 'kategori', 'keterangan',
+          'penerima', 'nominal', 'catatan', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == userId && isValidId(data.ownerId)
+        && isNonNegInt(data, 'no')
+        && isStr(data, 'tanggal', 20)
+        && isStr(data, 'kodeNota', 80)
+        && isStr(data, 'kategori', 80)
+        && isStr(data, 'keterangan', 300)
+        && isStr(data, 'penerima', 120)
+        && isNonNegNum(data, 'nominal')
+        && isStr(data, 'catatan', 300)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAiInsightLog(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'kind', 'title', 'prompt', 'summary', 'sourceCount',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'kind', 'title', 'prompt', 'summary', 'sourceCount',
+          'fileMimeType', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == userId && isValidId(data.ownerId)
+        && data.kind in ['DOC_ANALYSIS', 'MARKET_SEARCH']
+        && isStr(data, 'title', 200)
+        && isStr(data, 'prompt', 1000)
+        && isStr(data, 'summary', 15000)
+        && isNonNegInt(data, 'sourceCount')
+        && isOptString(data, 'fileMimeType', 140)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // ---- Scoped Tenant Subcollections ----
+    match /users/{userId} {
+
+      // Isolated PII private profile
+      match /private/{profileId} {
+        allow get: if isOwner(userId) && isValidId(profileId);
+        allow create: if isOwner(userId) && isValidId(profileId)
+          && isValidUserProfile(incoming(), userId)
+          && hasImmutableCreateMeta(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(profileId)
+          && isValidUserProfile(incoming(), userId)
+          && hasValidUpdateMeta(userId)
+          && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'photoURL', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(profileId);
+      }
+
+      // Per-user settings (Asumsi Masak + linked spreadsheet metadata)
+      match /meta/{settingId} {
+        allow get: if isOwner(userId) && isValidId(settingId);
+        allow create: if isOwner(userId) && isValidId(settingId)
+          && isValidLedgerSettings(incoming(), userId)
+          && hasImmutableCreateMeta(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(settingId)
+          && isValidLedgerSettings(incoming(), userId)
+          && hasValidUpdateMeta(userId)
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'hargaEmas24kPerGram', 'biayaMasakPerGram', 'susutMasakPersen',
+            'linkedSpreadsheetId', 'linkedSpreadsheetTitle', 'updatedAt'
+          ]);
+        allow delete: if isOwner(userId) && isValidId(settingId);
+      }
+
+      // Sheet 1: Rekapan Pembelian Emas
+      match /purchases/{purchaseId} {
+        allow get: if isOwner(userId) && isValidId(purchaseId) && existing().ownerId == userId;
+        allow list: if isOwner(userId) && existing().ownerId == userId;
+        allow create: if isOwner(userId) && isValidId(purchaseId)
+          && isValidGoldPurchase(incoming(), userId)
+          && hasImmutableCreateMeta(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(purchaseId)
+          && isValidGoldPurchase(incoming(), userId)
+          && hasValidUpdateMeta(userId)
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'no', 'tanggal', 'kode', 'kadar', 'beratKotor', 'beratBersih', 'selisihBatu',
+            'kategori', 'nominal', 'pembayaranCash', 'pembayaranTransferAdmin',
+            'nominalJualOP', 'kodeMasak', 'bank', 'namaRekening', 'nomorRekening',
+            'rekeningPengirim', 'updatedAt'
+          ]);
+        allow delete: if isOwner(userId) && isValidId(purchaseId) && existing().ownerId == userId;
+      }
+
+      // Sheet 3: Catatan Masak
+      match /catatanMasak/{entryId} {
+        allow get: if isOwner(userId) && isValidId(entryId) && existing().ownerId == userId;
+        allow list: if isOwner(userId) && existing().ownerId == userId;
+        allow create: if isOwner(userId) && isValidId(entryId)
+          && isValidCatatanMasak(incoming(), userId)
+          && hasImmutableCreateMeta(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(entryId)
+          && isValidCatatanMasak(incoming(), userId)
+          && hasValidUpdateMeta(userId)
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'no', 'tanggal', 'kodeMasak', 'beratMasuk', 'beratHasil24k', 'susutGram',
+            'susutPersen', 'modalEmas', 'biayaMasak', 'hargaJualPerGram', 'totalPenjualan',
+            'labaBersih', 'pembeli', 'keterangan', 'updatedAt'
+          ]);
+        allow delete: if isOwner(userId) && isValidId(entryId) && existing().ownerId == userId;
+      }
+
+      // Sheet 4: Stock LM
+      match /stockLM/{itemId} {
+        allow get: if isOwner(userId) && isValidId(itemId) && existing().ownerId == userId;
+        allow list: if isOwner(userId) && existing().ownerId == userId;
+        allow create: if isOwner(userId) && isValidId(itemId)
+          && isValidStockItem(incoming(), userId, 'LM')
+          && hasImmutableCreateMeta(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(itemId)
+          && isValidStockItem(incoming(), userId, 'LM')
+          && hasValidUpdateMeta(userId)
+          && (
+            (
+              existing().status == 'TERSEDIA' &&
+              incoming().status == 'TERJUAL' &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'status', 'tanggalJual', 'hargaJualPerGram', 'nominalJual',
+                'namaPembeli', 'metodeBayarJual', 'nomorNotaJual', 'laba', 'updatedAt'
+              ])
+            ) || (
+              existing().status == incoming().status &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'no', 'tanggalBeli', 'kode', 'brand', 'tahunSeri', 'beratGram',
+                'kadar', 'hargaBeliPerGram', 'nominalBeli', 'supplier',
+                'sourcePurchaseId', 'updatedAt'
+              ])
+            )
+          );
+        allow delete: if isOwner(userId) && isValidId(itemId) && existing().ownerId == userId;
+      }
+
+      // Sheet 5: Stock Silver King
+      match /stockSilver/{itemId} {
+        allow get: if isOwner(userId) && isValidId(itemId) && existing().ownerId == userId;
+        allow list: if isOwner(userId) && existing().ownerId == userId;
+        allow create: if isOwner(userId) && isValidId(itemId)
+          && isValidStockItem(incoming(), userId, 'SILVER')
+          && hasImmutableCreateMeta(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(itemId)
+          && isValidStockItem(incoming(), userId, 'SILVER')
+          && hasValidUpdateMeta(userId)
+          && (
+            (
+              existing().status == 'TERSEDIA' &&
+              incoming().status == 'TERJUAL' &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'status', 'tanggalJual', 'hargaJualPerGram', 'nominalJual',
+                'namaPembeli', 'metodeBayarJual', 'nomorNotaJual', 'laba', 'updatedAt'
+              ])
+            ) || (
+              existing().status == incoming().status &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'no', 'tanggalBeli', 'kode', 'brand', 'tahunSeri', 'beratGram',
+                'kadar', 'hargaBeliPerGram', 'nominalBeli', 'supplier',
+                'sourcePurchaseId', 'updatedAt'
+              ])
+            )
+          );
+        allow delete: if isOwner(userId) && isValidId(itemId) && existing().ownerId == userId;
+      }
+
+      // Sheet 6: Pengeluaran Cash
+      match /pengeluaranCash/{expenseId} {
+        allow get: if isOwner(userId) && isValidId(expenseId) && existing().ownerId == userId;
+        allow list: if isOwner(userId) && existing().ownerId == userId;
+        allow create: if isOwner(userId) && isValidId(expenseId)
+          && isValidExpenseEntry(incoming(), userId)
+          && hasImmutableCreateMeta(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(expenseId)
+          && isValidExpenseEntry(incoming(), userId)
+          && hasValidUpdateMeta(userId)
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'no', 'tanggal', 'kodeNota', 'kategori', 'keterangan',
+            'penerima', 'nominal', 'catatan', 'updatedAt'
+          ]);
+        allow delete: if isOwner(userId) && isValidId(expenseId) && existing().ownerId == userId;
+      }
+
+      // Sheet 7: Pengeluaran Bekasi
+      match /pengeluaranBekasi/{expenseId} {
+        allow get: if isOwner(userId) && isValidId(expenseId) && existing().ownerId == userId;
+        allow list: if isOwner(userId) && existing().ownerId == userId;
+        allow create: if isOwner(userId) && isValidId(expenseId)
+          && isValidExpenseEntry(incoming(), userId)
+          && hasImmutableCreateMeta(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(expenseId)
+          && isValidExpenseEntry(incoming(), userId)
+          && hasValidUpdateMeta(userId)
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'no', 'tanggal', 'kodeNota', 'kategori', 'keterangan',
+            'penerima', 'nominal', 'catatan', 'updatedAt'
+          ]);
+        allow delete: if isOwner(userId) && isValidId(expenseId) && existing().ownerId == userId;
+      }
+
+      // Saved AI summaries (document analysis & live search results)
+      match /aiLogs/{logId} {
+        allow get: if isOwner(userId) && isValidId(logId) && existing().ownerId == userId;
+        allow list: if isOwner(userId) && existing().ownerId == userId;
+        allow create: if isOwner(userId) && isValidId(logId)
+          && isValidAiInsightLog(incoming(), userId)
+          && hasImmutableCreateMeta(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(logId)
+          && isValidAiInsightLog(incoming(), userId)
+          && hasValidUpdateMeta(userId)
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'prompt', 'summary', 'sourceCount', 'fileMimeType', 'updatedAt'
+          ]);
+        allow delete: if isOwner(userId) && isValidId(logId) && existing().ownerId == userId;
+      }
+    }
+  }
+}

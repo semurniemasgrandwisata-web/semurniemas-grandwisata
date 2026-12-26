@@ -1,0 +1,108 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+  --color-obsidian: #16120b;
+  --color-obsidian-soft: #231d12;
+  --color-gold-50: #fcf8ee;
+  --color-gold-100: #f6ecd2;
+  --color-gold-200: #e9d49d;
+  --color-gold-500: #b88719;
+  --color-gold-600: #9f710f;
+  --color-gold-700: #7f590c;
+  --color-ivory: #f8f5ee;
+  --color-parchment: #f0eadd;
+  --color-hairline: #e6dfd0;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: var(--color-ivory);
+    color: #1a1610;
+    scroll-behavior: smooth;
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.font-num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Scroll reveal transition */
+.reveal-section {
+  opacity: 0;
+  transform: translateY(14px);
+  transition: opacity 0.45s cubic-bezier(0.22, 1, 0.36, 1),
+    transform 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: opacity, transform;
+}
+
+.reveal-section.is-visible {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .reveal-section {
+    opacity: 1;
+    transform: none;
+    transition: none;
+  }
+  .magnetic-btn {
+    transform: none !important;
+  }
+}
+
+/* Subtle custom scrollbar for dark sidebar and wide ledgers */
+.sidebar-scroll::-webkit-scrollbar {
+  width: 5px;
+}
+.sidebar-scroll::-webkit-scrollbar-thumb {
+  background: rgba(233, 212, 157, 0.22);
+  border-radius: 9999px;
+}
+.table-scroll::-webkit-scrollbar {
+  height: 7px;
+  width: 7px;
+}
+.table-scroll::-webkit-scrollbar-track {
+  background: #f5f1e8;
+}
+.table-scroll::-webkit-scrollbar-thumb {
+  background: #d6cbb5;
+  border-radius: 9999px;
+}
+.table-scroll::-webkit-scrollbar-thumb:hover {
+  background: #b88719;
+}
+
+@media print {
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
+  aside,
+  header,
+  .no-print {
+    display: none !important;
+  }
+  .print-only-full {
+    position: static !important;
+    inset: auto !important;
+    background: transparent !important;
+    box-shadow: none !important;
+    border: none !important;
+    max-height: none !important;
+    padding: 0 !important;
+  }
+  .reveal-section {
+    opacity: 1 !important;
+    transform: none !important;
+  }
+}
