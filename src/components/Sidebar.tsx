@@ -1,3 +1,4 @@
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   Banknote,
   BarChart3,
@@ -55,11 +56,40 @@ export function Sidebar({
     onCloseMobile();
   };
 
+  const navRef = useRef<HTMLElement>(null);
+  const [pillPos, setPillPos] = useState<{ top: number; height: number; ready: boolean }>({
+    top: 0,
+    height: 0,
+    ready: false,
+  });
+
+  const measurePill = () => {
+    const nav = navRef.current;
+    if (!nav) return;
+    const activeEl = nav.querySelector<HTMLElement>(`[data-nav-id="${activeSheet}"]`);
+    if (!activeEl) return;
+    setPillPos({ top: activeEl.offsetTop, height: activeEl.offsetHeight, ready: true });
+  };
+
+  useLayoutEffect(() => {
+    measurePill();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeSheet]);
+
+  useEffect(() => {
+    const nav = navRef.current;
+    if (!nav) return;
+    const ro = new ResizeObserver(measurePill);
+    ro.observe(nav);
+    return () => ro.disconnect();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeSheet]);
+
   const rowClass = (id: SheetId) =>
-    `group flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 transition-colors ${
+    `group relative z-10 flex items-center justify-between gap-2 rounded-xl px-2.5 py-2 transition-colors ${
       activeSheet === id
-        ? 'bg-[#2C2314] text-[#FCF6E6] ring-1 ring-[#C99B34]/45'
-        : 'text-[#EAE2D0]/85 hover:bg-[#231D12] hover:text-white'
+        ? 'text-[#FCF6E6]'
+        : 'text-[#EAE2D0]/85 hover:bg-[#231D12]/80 hover:text-white'
     }`;
 
   return (
@@ -74,35 +104,58 @@ export function Sidebar({
 
       <aside
         aria-label="Navigasi utama Semurni Grand Wisata"
-        className={`fixed inset-y-0 left-0 z-50 flex w-[280px] flex-col bg-[#16120B] text-[#F5EFE0] transition-transform duration-200 ease-out lg:static lg:translate-x-0 ${
+        className={`glass-sidebar fixed inset-y-0 left-0 z-50 flex w-[280px] flex-col text-[#F5EFE0] transition-transform duration-200 ease-out lg:sticky lg:top-0 lg:h-screen lg:shrink-0 lg:translate-x-0 ${
           mobileOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
       >
-        {/* Brand mark */}
-        <div className="flex items-start justify-between border-b border-[#F3D999]/15 px-5 py-5">
-          <div>
-            <p className="text-[15px] font-extrabold tracking-[0.04em] text-[#F4D078]">
-              SEMURNI GRAND WISATA
-            </p>
-            <p className="mt-1 flex items-center gap-1.5 text-[11.5px] text-[#BFB397]">
-              <MapPin className="h-3 w-3 shrink-0 text-[#C99B34]" />
-              Ruko Rivertown, Grand Wisata
-            </p>
+        {/* Brand mark featuring storefront facade photo */}
+        <div className="flex flex-col gap-2.5 border-b border-[#E2C27A]/16 px-4 py-4">
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0">
+              <p className="text-[14.5px] font-extrabold leading-tight tracking-[0.06em] text-[#FCF8EE]">
+                SEMURNI <span className="text-[#F2CF78]">EMAS</span>
+              </p>
+              <p className="mt-1 flex items-center gap-1 text-[10.5px] text-[#BFB6A4]">
+                <MapPin className="h-3 w-3 shrink-0 text-[#D4A237]" />
+                <span className="truncate">Rivertown BA 2 No. 35, Grand Wisata</span>
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={onCloseMobile}
+              aria-label="Tutup menu navigasi"
+              className="rounded-md p-1 text-[#BFB6A4] hover:bg-white/10 hover:text-white lg:hidden"
+            >
+              <X className="h-4 w-4" />
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={onCloseMobile}
-            aria-label="Tutup menu navigasi"
-            className="rounded-md p-1 text-[#BFB397] hover:bg-white/10 hover:text-white lg:hidden"
-          >
-            <X className="h-4 w-4" />
-          </button>
+          <div className="overflow-hidden rounded-xl border border-[#E2C27A]/26 bg-black/35 shadow-[0_8px_22px_-8px_rgba(0,0,0,0.72),inset_0_1px_0_rgba(255,255,255,0.1)]">
+            <img
+              src="/assets/aistudio/WhatsApp_Image_2026-12-28_at_12.26.48_4b2a4489.jpeg"
+              alt="Fasad Toko Semurni Emas Grand Wisata"
+              className="h-[88px] w-full object-cover object-center transition duration-500 hover:scale-[1.03]"
+            />
+          </div>
         </div>
 
-        {/* Navigation list */}
-        <nav className="sidebar-scroll flex-1 space-y-1.5 overflow-y-auto px-3 py-4">
+        {/* Navigation list with gliding liquid pill */}
+        <nav
+          ref={navRef}
+          className="sidebar-scroll relative flex-1 space-y-1.5 overflow-y-auto px-3 py-4"
+        >
+          <span
+            aria-hidden="true"
+            className={`liquid-sidebar-pill pointer-events-none absolute inset-x-3 top-0 rounded-xl bg-gradient-to-r from-[#342815] via-[#2C2213] to-[#241B0E] shadow-[0_6px_18px_-4px_rgba(0,0,0,0.55),inset_0_1px_0_rgba(244,208,120,0.3)] ring-1 ring-[#C99B34]/50 ${
+              pillPos.ready ? 'opacity-100' : 'opacity-0'
+            }`}
+            style={{
+              transform: `translate3d(0, ${pillPos.top}px, 0)`,
+              height: `${pillPos.height}px`,
+            }}
+          />
+
           {/* Dashboard */}
-          <div className={rowClass('dashboard')}>
+          <div data-nav-id="dashboard" className={rowClass('dashboard')}>
             <button
               type="button"
               onClick={() => go('dashboard')}
@@ -114,7 +167,7 @@ export function Sidebar({
           </div>
 
           {/* Laporan Laba Rugi & Arus Kas */}
-          <div className={rowClass('laporan')}>
+          <div data-nav-id="laporan" className={rowClass('laporan')}>
             <button
               type="button"
               onClick={() => go('laporan')}
@@ -126,7 +179,7 @@ export function Sidebar({
           </div>
 
           {/* Riset Pasar & Analisis Dokumen */}
-          <div className={rowClass('riset')}>
+          <div data-nav-id="riset" className={rowClass('riset')}>
             <button
               type="button"
               onClick={() => go('riset')}
@@ -140,7 +193,7 @@ export function Sidebar({
           <div className="my-2 border-t border-[#F3D999]/10" />
 
           {/* 1. Rekapan Pembelian */}
-          <div className={rowClass('rekapan')}>
+          <div data-nav-id="rekapan" className={rowClass('rekapan')}>
             <button
               type="button"
               onClick={() => go('rekapan')}
@@ -161,7 +214,7 @@ export function Sidebar({
           </div>
 
           {/* 2. Asumsi Masak — NO + button explicitly requested */}
-          <div className={rowClass('asumsi')}>
+          <div data-nav-id="asumsi" className={rowClass('asumsi')}>
             <button
               type="button"
               onClick={() => go('asumsi')}
@@ -173,7 +226,7 @@ export function Sidebar({
           </div>
 
           {/* 3. Catatan Masak */}
-          <div className={rowClass('catatan')}>
+          <div data-nav-id="catatan" className={rowClass('catatan')}>
             <button
               type="button"
               onClick={() => go('catatan')}
@@ -194,7 +247,7 @@ export function Sidebar({
           </div>
 
           {/* 4. Stock LM */}
-          <div className={rowClass('lm')}>
+          <div data-nav-id="lm" className={rowClass('lm')}>
             <button
               type="button"
               onClick={() => go('lm')}
@@ -222,7 +275,7 @@ export function Sidebar({
           </div>
 
           {/* 5. Stock Silver King */}
-          <div className={rowClass('silver')}>
+          <div data-nav-id="silver" className={rowClass('silver')}>
             <button
               type="button"
               onClick={() => go('silver')}
@@ -250,28 +303,38 @@ export function Sidebar({
           </div>
 
           {/* 6. Pengeluaran Cash */}
-          <div className={rowClass('cash')}>
+          <div data-nav-id="cash" className={rowClass('cash')}>
             <button
               type="button"
               onClick={() => go('cash')}
-              className="flex min-w-0 flex-1 items-center gap-2 text-left text-[12.5px] font-semibold"
+              className="flex min-w-0 flex-1 items-center gap-1.5 text-left text-[12.5px] font-semibold"
+              title="6. Pengeluaran Cash"
             >
               <Banknote className="h-3.5 w-3.5 shrink-0 text-[#C99B34]" />
               <span className="truncate">6. Pengeluaran Cash</span>
-              <span className="font-num ml-auto text-[11px] text-[#A89A7B]">{counts.cash}</span>
             </button>
-            <MagneticButton
-              aria-label="Tambah Pengeluaran Cash"
-              title="Tambah pengeluaran cash"
-              onClick={(e) => triggerModal(e, { type: 'add_cash' })}
-              className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-[#B88719] text-[#FFFDF7] hover:bg-[#CF9A22]"
-            >
-              <Plus className="h-3.5 w-3.5 stroke-[2.6]" />
-            </MagneticButton>
+            <div className="flex shrink-0 items-center gap-1">
+              <MagneticButton
+                aria-label="Tambah Saldo Cash"
+                title="Tambah saldo cash"
+                onClick={(e) => triggerModal(e, { type: 'add_cash_saldo' })}
+                className="flex h-6 items-center justify-center rounded-md bg-[#16794B] px-1.5 text-[10.5px] font-bold text-white hover:bg-[#1C915A]"
+              >
+                +Saldo
+              </MagneticButton>
+              <MagneticButton
+                aria-label="Tambah Pengeluaran Cash"
+                title="Tambah pengeluaran cash"
+                onClick={(e) => triggerModal(e, { type: 'add_cash' })}
+                className="flex h-6 w-6 items-center justify-center rounded-md bg-[#B88719] text-[#FFFDF7] hover:bg-[#CF9A22]"
+              >
+                <Plus className="h-3.5 w-3.5 stroke-[2.6]" />
+              </MagneticButton>
+            </div>
           </div>
 
           {/* 7. Pengeluaran Bekasi */}
-          <div className={rowClass('bekasi')}>
+          <div data-nav-id="bekasi" className={rowClass('bekasi')}>
             <button
               type="button"
               onClick={() => go('bekasi')}

@@ -36,7 +36,7 @@ import {
   signInWithGoogle,
   signOutGoogle,
 } from './services/googleAuth';
-import { PullSyncResult, SpreadsheetMeta } from './services/googleSheetsSync';
+import { PullSyncResult, SpreadsheetMeta, SyncTabKey } from './services/googleSheetsSync';
 import {
   AsumsiConfig,
   CatatanMasak,
@@ -56,6 +56,9 @@ import {
   parseCSVToExpenses,
   parseCSVToPurchases,
   parseCSVToStockItems,
+  repairCashExpenseEntries,
+  repairShiftedBekasiEntry,
+  repairStockItem,
   syncBankAccountAcrossPurchases,
 } from './utils/calculations';
 import { formatTimestampID } from './utils/formatters';
@@ -115,6 +118,14 @@ function loadInitialState(): LedgerState {
     return {
       ...createInitialLedgerState(),
       ...parsed,
+      stockLM: Array.isArray(parsed.stockLM) ? parsed.stockLM.map(repairStockItem) : [],
+      stockSilver: Array.isArray(parsed.stockSilver) ? parsed.stockSilver.map(repairStockItem) : [],
+      pengeluaranCash: Array.isArray(parsed.pengeluaranCash)
+        ? repairCashExpenseEntries(parsed.pengeluaranCash)
+        : [],
+      pengeluaranBekasi: Array.isArray(parsed.pengeluaranBekasi)
+        ? parsed.pengeluaranBekasi.map(repairShiftedBekasiEntry)
+        : [],
     };
   } catch {
     return createInitialLedgerState();
@@ -198,6 +209,18 @@ export default function App() {
           setState((prev) => ({
             ...prev,
             ...res.state,
+            stockLM: res.state.stockLM
+              ? res.state.stockLM.map(repairStockItem)
+              : prev.stockLM,
+            stockSilver: res.state.stockSilver
+              ? res.state.stockSilver.map(repairStockItem)
+              : prev.stockSilver,
+            pengeluaranCash: res.state.pengeluaranCash
+              ? repairCashExpenseEntries(res.state.pengeluaranCash)
+              : prev.pengeluaranCash,
+            pengeluaranBekasi: res.state.pengeluaranBekasi
+              ? res.state.pengeluaranBekasi.map(repairShiftedBekasiEntry)
+              : prev.pengeluaranBekasi,
             lastUpdated: new Date().toISOString(),
           }));
           if (res.linkedSpreadsheet && !linkedSpreadsheet) {
@@ -319,6 +342,10 @@ export default function App() {
       for (const lm of createdLMs) await upsertStockDoc(uid, lm);
     });
     const notaLabel = items[0].kode;
+    setModal({
+      type: 'nota_pembelian',
+      notaTarget: { kode: items[0].kode, tanggal: items[0].tanggal },
+    });
     showToast(
       items.length > 1
         ? `${items.length} item pembelian (Nota ${notaLabel}) berhasil disimpan${createdLMs.length > 0 ? ` · +${createdLMs.length} Stock LM` : ''}.`
@@ -394,30 +421,65 @@ export default function App() {
     setAuthNotice('Sesi akses Google Drive & Sheets berakhir. Silakan masuk ulang untuk melanjutkan.');
   };
 
-  const handleApplyPulledState = (result: PullSyncResult, spreadsheetTitle: string) => {
+  const handleApplyPulledState = (
+    result: PullSyncResult,
+    spreadsheetTitle: string,
+    selectedKeys?: SyncTabKey[]
+  ) => {
+    const keySet = selectedKeys ? new Set<SyncTabKey>(selectedKeys) : null;
+    const shouldApply = (key: SyncTabKey) => !keySet || keySet.has(key);
+
     const merged: LedgerState = {
       ...state,
-      purchases: result.purchases ?? state.purchases,
-      catatanMasak: result.catatanMasak ?? state.catatanMasak,
-      stockLM: result.stockLM ?? state.stockLM,
-      stockSilver: result.stockSilver ?? state.stockSilver,
-      pengeluaranCash: result.pengeluaranCash ?? state.pengeluaranCash,
-      pengeluaranBekasi: result.pengeluaranBekasi ?? state.pengeluaranBekasi,
+      purchases: shouldApply('rekapan') && result.purchases ? result.purchases : state.purchases,
+      catatanMasak:
+        shouldApply('catatan') && result.catatanMasak ? result.catatanMasak : state.catatanMasak,
+      stockLM:
+        shouldApply('stockLM') && result.stockLM
+          ? result.stockLM.map(repairStockItem)
+          : state.stockLM,
+      stockSilver:
+        shouldApply('stockSilver') && result.stockSilver
+          ? result.stockSilver.map(repairStockItem)
+          : state.stockSilver,
+      pengeluaranCash:
+        shouldApply('cash') && result.pengeluaranCash
+          ? repairCashExpenseEntries(result.pengeluaranCash)
+          : state.pengeluaranCash,
+      pengeluaranBekasi:
+        shouldApply('bekasi') && result.pengeluaranBekasi
+          ? result.pengeluaranBekasi.map(repairShiftedBekasiEntry)
+          : state.pengeluaranBekasi,
       lastUpdated: new Date().toISOString(),
     };
+    const appliedCount = selectedKeys ? selectedKeys.length : result.summary.length;
     setState(merged);
     if (googleUser) {
+      const colMap: Record<SyncTabKey, string> = {
+        rekapan: 'purchases',
+        catatan: 'catatanMasak',
+        stockLM: 'stockLM',
+        stockSilver: 'stockSilver',
+        cash: 'pengeluaranCash',
+        bekasi: 'pengeluaranBekasi',
+      };
+      const pruneCollections = (
+        selectedKeys ?? result.details.map((d) => d.key)
+      ).map((k) => colMap[k]);
       runCloud((uid) =>
         uploadFullLedgerToFirestore(
           uid,
           merged,
           linkedSpreadsheet
             ? { spreadsheetId: linkedSpreadsheet.spreadsheetId, title: linkedSpreadsheet.title }
-            : null
+            : null,
+          { pruneCollections }
         )
       );
     }
-    showToast(`Tarik data selesai dari "${spreadsheetTitle}" (${result.summary.length} sheet diperbarui).`);
+    showToast(
+      `Tarik data selesai dari "${spreadsheetTitle}" (${appliedCount} tab diperbarui).`
+    );
   };
 
   const handlePushComplete = (summary: string[], spreadsheetTitle: string) => {
@@ -557,9 +619,9 @@ export default function App() {
   const handleImportExpenseCSV = async (target: 'CASH' | 'BEKASI', file: File) => {
     try {
       const text = await file.text();
-      const parsed = parseCSVToExpenses(text);
+      const parsed = parseCSVToExpenses(text, target);
       if (parsed.length === 0) {
-        showToast('Tidak ditemukan baris pengeluaran yang valid pada file CSV.');
+        showToast('Tidak ditemukan baris data yang valid pada file CSV.');
         return;
       }
       const key = target === 'CASH' ? 'pengeluaranCash' : 'pengeluaranBekasi';
@@ -570,10 +632,10 @@ export default function App() {
         for (const item of appended) await upsertExpenseDoc(uid, target, item);
       });
       showToast(
-        `Berhasil mengimpor ${parsed.length} pengeluaran ${target === 'CASH' ? 'Cash' : 'Bekasi'} dari ${file.name}.`
+        `Berhasil mengimpor ${parsed.length} baris ${target === 'CASH' ? 'Cash' : 'Bekasi'} dari ${file.name}.`
       );
     } catch {
-      showToast('Gagal membaca file CSV pengeluaran.');
+      showToast('Gagal membaca file CSV.');
     }
   };
 
@@ -643,9 +705,14 @@ export default function App() {
         : [...prev[key], item],
     }));
     runCloud((uid) => upsertExpenseDoc(uid, target, item));
+    const isTopUp = target === 'CASH' && item.tipe === 'TAMBAH_SALDO';
     showToast(
       isEdit
-        ? 'Pengeluaran diperbarui.'
+        ? isTopUp
+          ? 'Saldo Cash diperbarui.'
+          : 'Pengeluaran diperbarui.'
+        : isTopUp
+        ? 'Saldo Cash ditambahkan.'
         : `Pengeluaran ${target === 'CASH' ? 'Cash' : 'Bekasi'} ditambahkan.`
     );
   };
@@ -670,7 +737,17 @@ export default function App() {
   const meta = SHEET_META[activeSheet];
 
   return (
-    <div className="flex min-h-screen bg-[#F8F5EE] text-[#1A1610]">
+    <div className="relative flex min-h-screen text-[#F4EFE4]">
+      {/* Fixed Architectural Glass Backdrop from Semurni Emas Storefront Photo */}
+      <div className="architectural-backdrop" aria-hidden="true">
+        <img
+          src="/assets/aistudio/WhatsApp_Image_2026-12-28_at_12.26.48_4b2a4489.jpeg"
+          alt=""
+          className="architectural-backdrop-photo"
+        />
+        <div className="architectural-backdrop-scrim" />
+      </div>
+
       <Sidebar
         activeSheet={activeSheet}
         onSelectSheet={setActiveSheet}
@@ -688,35 +765,35 @@ export default function App() {
         }}
       />
 
-      <div className="flex min-w-0 flex-1 flex-col">
-        {/* Sticky Header */}
-        <header className="sticky top-0 z-30 border-b border-[#E6DFD0] bg-[#FFFFFF]/95 px-4 py-3.5 backdrop-blur-md sm:px-6">
+      <div className="relative z-10 flex min-w-0 flex-1 flex-col">
+        {/* Sticky Frosted Glass Header */}
+        <header className="glass-header sticky top-0 z-30 px-4 py-3.5 sm:px-6">
           <div className="mx-auto flex max-w-[1440px] items-center justify-between gap-3">
             <div className="flex min-w-0 items-center gap-3">
               <button
                 type="button"
                 onClick={() => setMobileMenuOpen(true)}
                 aria-label="Buka menu navigasi"
-                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#E6DFD0] bg-[#FAF7F0] text-[#1A1610] hover:bg-[#EFE8DA] lg:hidden"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#E2C27A]/25 bg-white/8 text-[#F4EFE4] hover:bg-white/14 lg:hidden"
               >
                 <Menu className="h-4 w-4" />
               </button>
               <div className="min-w-0">
-                <h1 className="truncate text-[18px] font-extrabold tracking-tight text-[#1A1610] sm:text-[20px]">
+                <h1 className="truncate text-[18px] font-extrabold tracking-tight text-[#FCF8EE] sm:text-[20px]">
                   {meta.title}
                 </h1>
-                <p className="hidden truncate text-[12px] text-[#7D7058] sm:block">
+                <p className="hidden truncate text-[12px] text-[#BFB6A4] sm:block">
                   {meta.subtitle}
                 </p>
               </div>
             </div>
 
             <div className="flex shrink-0 items-center gap-2">
-              <span className="font-num hidden text-[11.5px] font-medium text-[#7D7058] xl:inline-block whitespace-nowrap">
+              <span className="font-num hidden whitespace-nowrap text-[11.5px] font-medium text-[#BFB6A4] xl:inline-block">
                 Update · {formatTimestampID(state.lastUpdated)}
               </span>
               {googleUser ? (
-                <div className="hidden items-center gap-1.5 rounded-lg border border-[#16794B]/35 bg-[#ECFDF3] px-2.5 py-1 text-[11.5px] font-semibold text-[#14532D] md:flex">
+                <div className="hidden items-center gap-1.5 rounded-lg border border-[#34D399]/35 bg-[#0F2C20]/75 px-2.5 py-1 text-[11.5px] font-semibold text-[#86EFAC] backdrop-blur-md md:flex">
                   <Cloud className="h-3.5 w-3.5 shrink-0" />
                   <span className="max-w-[130px] truncate">{googleUser.email?.split('@')[0]}</span>
                   <button
@@ -724,7 +801,7 @@ export default function App() {
                     onClick={() => void handleGoogleSignOut()}
                     title="Keluar dari akun Google"
                     aria-label="Keluar dari akun Google"
-                    className="ml-0.5 rounded p-0.5 text-[#14532D]/70 hover:bg-[#16794B]/15 hover:text-[#14532D]"
+                    className="ml-0.5 rounded p-0.5 text-[#86EFAC]/75 hover:bg-white/10 hover:text-white"
                   >
                     <LogOut className="h-3 w-3" />
                   </button>
@@ -734,28 +811,28 @@ export default function App() {
                   type="button"
                   onClick={() => void handleGoogleSignIn()}
                   disabled={isSigningIn}
-                  className="hidden h-9 items-center gap-1.5 rounded-lg border border-[#DADCE0] bg-white px-3 text-[12px] font-semibold text-[#1F1F1F] hover:bg-[#F8F9FA] disabled:opacity-60 sm:inline-flex whitespace-nowrap shrink-0"
+                  className="hidden h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-white/18 bg-white/8 px-3 text-[12px] font-semibold text-[#F4EFE4] backdrop-blur-md transition hover:bg-white/14 disabled:opacity-60 sm:inline-flex"
                 >
-                  <Cloud className="h-3.5 w-3.5 text-[#4285F4]" />
+                  <Cloud className="h-3.5 w-3.5 text-[#7CB7FF]" />
                   {isSigningIn ? 'Masuk...' : 'Sign in'}
                 </button>
               )}
               <MagneticButton
                 onClick={() => setModal({ type: 'google_sync' })}
-                className={`inline-flex h-9 items-center gap-1.5 rounded-lg border px-3 text-[12px] font-bold whitespace-nowrap shrink-0 ${
+                className={`inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border px-3 text-[12px] font-bold backdrop-blur-md ${
                   googleUser && googleToken
-                    ? 'border-[#16794B] bg-[#ECFDF3] text-[#14532D] hover:bg-[#DCFCE7]'
-                    : 'border-[#D5CCB8] bg-[#FAF7F0] text-[#1A1610] hover:bg-[#EFE8DA]'
+                    ? 'border-[#34D399]/45 bg-[#0F2C20]/75 text-[#86EFAC] hover:bg-[#143B2B]/85'
+                    : 'border-[#E2C27A]/24 bg-white/8 text-[#F4EFE4] hover:bg-white/14'
                 }`}
               >
-                <FileSpreadsheet className="h-3.5 w-3.5 text-[#16794B]" />
+                <FileSpreadsheet className="h-3.5 w-3.5 text-[#5EE6A8]" />
                 <span className="hidden sm:inline">
                   {linkedSpreadsheet && googleToken ? 'Sheets Terhubung' : 'Sinkron Sheets'}
                 </span>
               </MagneticButton>
               <MagneticButton
                 onClick={() => setModal({ type: 'gas_export' })}
-                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#2C2314] bg-[#16120B] px-3.5 text-[12px] font-bold text-[#F4D078] hover:bg-[#2A2215] whitespace-nowrap shrink-0"
+                className="inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-[#E6BC5A]/45 bg-gradient-to-b from-[#3A2D17]/90 to-[#1B150B]/95 px-3.5 text-[12px] font-bold text-[#F5D37F] shadow-[inset_0_1px_0_rgba(255,238,190,0.22)] hover:from-[#4A391E] hover:to-[#241C0E]"
               >
                 <FileCode2 className="h-3.5 w-3.5" />
                 <span className="hidden sm:inline">Google Script</span>
@@ -765,9 +842,9 @@ export default function App() {
         </header>
 
         {/* Main Viewport */}
-        <main className="mx-auto w-full max-w-[1440px] flex-1 px-4 py-5 sm:px-6">
+        <main className="glass-stage mx-auto w-full max-w-[1440px] flex-1 px-4 py-5 sm:px-6">
           {googleUser && cloudNeedsUpload && (
-            <div className="mb-4 flex flex-col items-start justify-between gap-3 rounded-xl border border-[#16794B]/35 bg-[#ECFDF3] px-4 py-3 text-[12.5px] text-[#14532D] sm:flex-row sm:items-center">
+            <div className="mb-4 flex flex-col items-start justify-between gap-3 rounded-xl border border-[#34D399]/35 bg-[#0F2A1E]/80 px-4 py-3 text-[12.5px] text-[#A7F3D0] backdrop-blur-xl sm:flex-row sm:items-center">
               <div className="flex items-center gap-2.5">
                 <CloudUpload className="h-4 w-4 shrink-0" />
                 <span>
@@ -793,17 +870,19 @@ export default function App() {
             />
           )}
 
-          {activeSheet === 'laporan' && <LaporanView state={state} />}
+          {activeSheet !== 'dashboard' && (
+            <div className="glass-ledger text-[#1A1610]">
+              {activeSheet === 'laporan' && <LaporanView state={state} />}
 
-          {activeSheet === 'riset' && (
-            <AiToolsView
-              user={googleUser}
-              authReady={authReady}
-              isSigningIn={isSigningIn}
-              onSignIn={handleGoogleSignIn}
-              onNotify={showToast}
-            />
-          )}
+              {activeSheet === 'riset' && (
+                <AiToolsView
+                  user={googleUser}
+                  authReady={authReady}
+                  isSigningIn={isSigningIn}
+                  onSignIn={handleGoogleSignIn}
+                  onNotify={showToast}
+                />
+              )}
 
           {activeSheet === 'rekapan' && (
             <RekapanPembelianView
@@ -819,6 +898,7 @@ export default function App() {
               purchases={state.purchases}
               config={state.asumsiConfig}
               onChangeConfig={handleChangeAsumsiConfig}
+              onOpenModal={setModal}
             />
           )}
 
@@ -870,47 +950,51 @@ export default function App() {
               onImportCSV={(file) => handleImportExpenseCSV('BEKASI', file)}
             />
           )}
+            </div>
+          )}
         </main>
       </div>
 
-      <TransactionModals
-        modal={modal}
-        state={state}
-        onClose={() => setModal({ type: 'none' })}
-        onSavePurchase={handleSavePurchase}
-        onSavePurchasesBatch={handleSavePurchasesBatch}
-        onSyncBankAccount={handleSyncBankAccount}
-        onSaveCatatan={handleSaveCatatan}
-        onSaveStockBuy={handleSaveStockBuy}
-        onSellStock={handleSellStock}
-        onSaveExpense={handleSaveExpense}
-      />
+      <div className="text-[#1A1610]">
+        <TransactionModals
+          modal={modal}
+          state={state}
+          onClose={() => setModal({ type: 'none' })}
+          onSavePurchase={handleSavePurchase}
+          onSavePurchasesBatch={handleSavePurchasesBatch}
+          onSyncBankAccount={handleSyncBankAccount}
+          onSaveCatatan={handleSaveCatatan}
+          onSaveStockBuy={handleSaveStockBuy}
+          onSellStock={handleSellStock}
+          onSaveExpense={handleSaveExpense}
+        />
 
-      <GoogleSyncModal
-        open={modal.type === 'google_sync'}
-        onClose={() => setModal({ type: 'none' })}
-        user={googleUser}
-        accessToken={googleToken}
-        isSigningIn={isSigningIn}
-        authNotice={authNotice}
-        onSignIn={handleGoogleSignIn}
-        onSignOut={handleGoogleSignOut}
-        onAuthExpired={handleAuthExpired}
-        linkedSpreadsheet={linkedSpreadsheet}
-        onLinkSpreadsheet={setLinkedSpreadsheet}
-        state={state}
-        onApplyPulledState={handleApplyPulledState}
-        onPushComplete={handlePushComplete}
-      />
+        <GoogleSyncModal
+          open={modal.type === 'google_sync'}
+          onClose={() => setModal({ type: 'none' })}
+          user={googleUser}
+          accessToken={googleToken}
+          isSigningIn={isSigningIn}
+          authNotice={authNotice}
+          onSignIn={handleGoogleSignIn}
+          onSignOut={handleGoogleSignOut}
+          onAuthExpired={handleAuthExpired}
+          linkedSpreadsheet={linkedSpreadsheet}
+          onLinkSpreadsheet={setLinkedSpreadsheet}
+          state={state}
+          onApplyPulledState={handleApplyPulledState}
+          onPushComplete={handlePushComplete}
+        />
 
-      <ConfirmDialog
-        open={confirmResetOpen}
-        title="Reset Data Spreadsheet Awal?"
-        message="Semua perubahan lokal akan diganti kembali dengan 35 transaksi pembelian emas dari file CSV awal serta 7 keping Stock LM turunannya. Sheet 3, 5, 6, dan 7 akan kembali kosong."
-        confirmLabel="Ya, Reset Data"
-        onConfirm={handleConfirmReset}
-        onCancel={() => setConfirmResetOpen(false)}
-      />
+        <ConfirmDialog
+          open={confirmResetOpen}
+          title="Reset Data Spreadsheet Awal?"
+          message="Semua perubahan lokal akan diganti kembali dengan 35 transaksi pembelian emas dari file CSV awal serta 7 keping Stock LM turunannya. Sheet 3, 5, 6, dan 7 akan kembali kosong."
+          confirmLabel="Ya, Reset Data"
+          onConfirm={handleConfirmReset}
+          onCancel={() => setConfirmResetOpen(false)}
+        />
+      </div>
 
       {toast && (
         <div

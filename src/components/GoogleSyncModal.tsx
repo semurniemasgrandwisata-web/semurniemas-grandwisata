@@ -3,6 +3,8 @@ import { User } from 'firebase/auth';
 import {
   AlertTriangle,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   CloudDownload,
   CloudUpload,
   FileSpreadsheet,
@@ -21,6 +23,7 @@ import {
   pushLedgerToSpreadsheet,
   resolveSemurniSheetMapping,
   SpreadsheetMeta,
+  SyncTabKey,
 } from '../services/googleSheetsSync';
 import { LedgerState } from '../types/ledger';
 import { formatDateID } from '../utils/formatters';
@@ -39,7 +42,11 @@ interface GoogleSyncModalProps {
   linkedSpreadsheet: SpreadsheetMeta | null;
   onLinkSpreadsheet: (meta: SpreadsheetMeta | null) => void;
   state: LedgerState;
-  onApplyPulledState: (result: PullSyncResult, spreadsheetTitle: string) => void;
+  onApplyPulledState: (
+    result: PullSyncResult,
+    spreadsheetTitle: string,
+    selectedKeys?: SyncTabKey[]
+  ) => void;
   onPushComplete: (summary: string[], spreadsheetTitle: string) => void;
 }
 
@@ -110,20 +117,30 @@ export function GoogleSyncModal({
   const [busyAction, setBusyAction] = useState<'select' | 'pull' | 'push' | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
-  const [pendingConfirm, setPendingConfirm] = useState<'pull' | 'push' | null>(null);
+  const [pendingConfirm, setPendingConfirm] = useState<'push' | null>(null);
+  const [pullPreview, setPullPreview] = useState<PullSyncResult | null>(null);
+  const [pullPreviewTitle, setPullPreviewTitle] = useState('');
+  const [selectedTabs, setSelectedTabs] = useState<Partial<Record<SyncTabKey, boolean>>>({});
+  const [expandedPreviewKey, setExpandedPreviewKey] = useState<SyncTabKey | null>(null);
   const [manualId, setManualId] = useState('');
 
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (pendingConfirm) setPendingConfirm(null);
-        else onClose();
+        if (pullPreview) {
+          setPullPreview(null);
+          setExpandedPreviewKey(null);
+        } else if (pendingConfirm) {
+          setPendingConfirm(null);
+        } else {
+          onClose();
+        }
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [open, pendingConfirm, onClose]);
+  }, [open, pullPreview, pendingConfirm, onClose]);
 
   const loadFiles = async (term = searchQuery) => {
     if (!accessToken) return;
@@ -182,20 +199,31 @@ export function GoogleSyncModal({
     }
   };
 
-  const executePull = async () => {
+  const loadPullPreview = async () => {
     if (!accessToken || !linkedSpreadsheet) return;
     setPendingConfirm(null);
     setBusyAction('pull');
     setError(null);
     setSuccessMsg(null);
     try {
+      const freshMeta = await fetchSpreadsheetMetadata(
+        accessToken,
+        linkedSpreadsheet.spreadsheetId
+      );
+      onLinkSpreadsheet(freshMeta);
       const res = await pullLedgerFromSpreadsheet(
         accessToken,
-        linkedSpreadsheet.spreadsheetId,
-        linkedSpreadsheet.sheetTitles
+        freshMeta.spreadsheetId,
+        freshMeta.sheetTitles
       );
-      onApplyPulledState(res, linkedSpreadsheet.title);
-      setSuccessMsg(`Data berhasil ditarik dari "${linkedSpreadsheet.title}": ${res.summary.join(' · ')}`);
+      const initialSelection: Partial<Record<SyncTabKey, boolean>> = {};
+      for (const detail of res.details) {
+        initialSelection[detail.key] = true;
+      }
+      setPullPreview(res);
+      setPullPreviewTitle(freshMeta.title);
+      setSelectedTabs(initialSelection);
+      setExpandedPreviewKey(null);
     } catch (err) {
       if (err instanceof AuthExpiredError) {
         onAuthExpired();
@@ -207,6 +235,20 @@ export function GoogleSyncModal({
     }
   };
 
+  const applySelectedPull = () => {
+    if (!pullPreview) return;
+    const checkedDetails = pullPreview.details.filter((d) => selectedTabs[d.key]);
+    const checkedKeys = checkedDetails.map((d) => d.key);
+    if (checkedKeys.length === 0) return;
+    onApplyPulledState(pullPreview, pullPreviewTitle, checkedKeys);
+    const appliedSummary = checkedDetails.map((d) => `${d.sheetTitle}: ${d.rowCount} baris`);
+    setSuccessMsg(
+      `Data berhasil diterapkan dari "${pullPreviewTitle}": ${appliedSummary.join(' · ')}`
+    );
+    setPullPreview(null);
+    setExpandedPreviewKey(null);
+  };
+
   const executePush = async () => {
     if (!accessToken || !linkedSpreadsheet) return;
     setPendingConfirm(null);
@@ -214,14 +256,19 @@ export function GoogleSyncModal({
     setError(null);
     setSuccessMsg(null);
     try {
+      const freshMeta = await fetchSpreadsheetMetadata(
+        accessToken,
+        linkedSpreadsheet.spreadsheetId
+      );
+      onLinkSpreadsheet(freshMeta);
       const summary = await pushLedgerToSpreadsheet(
         accessToken,
-        linkedSpreadsheet.spreadsheetId,
-        linkedSpreadsheet.sheetTitles,
+        freshMeta.spreadsheetId,
+        freshMeta.sheetTitles,
         state
       );
-      onPushComplete(summary, linkedSpreadsheet.title);
-      setSuccessMsg(`Data berhasil dikirim ke "${linkedSpreadsheet.title}": ${summary.join(' · ')}`);
+      onPushComplete(summary, freshMeta.title);
+      setSuccessMsg(`Data berhasil dikirim ke "${freshMeta.title}": ${summary.join(' · ')}`);
     } catch (err) {
       if (err instanceof AuthExpiredError) {
         onAuthExpired();
@@ -334,20 +381,205 @@ export function GoogleSyncModal({
                 </div>
               )}
 
-              {pendingConfirm ? (
+              {pullPreview ? (
+                <div className="space-y-3.5 rounded-xl border-2 border-[#C99B34] bg-[#FCF8EE] p-4">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div>
+                      <p className="text-[11px] font-bold uppercase tracking-wide text-[#9F710F]">
+                        Pratinjau Sinkronisasi Detail (Belum Menimpa Data)
+                      </p>
+                      <h4 className="mt-0.5 text-[14.5px] font-bold text-[#1A1610]">
+                        {pullPreviewTitle}
+                      </h4>
+                      <p className="text-[11.5px] text-[#5C513D]">
+                        Centang tab yang ingin diterapkan dari Google Sheets ke aplikasi &amp; Firestore.
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const allOn: Partial<Record<SyncTabKey, boolean>> = {};
+                          for (const d of pullPreview.details) allOn[d.key] = true;
+                          setSelectedTabs(allOn);
+                        }}
+                        className="rounded-md border border-[#DED6C5] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#3C3325] hover:bg-[#F5F1E8]"
+                      >
+                        Pilih Semua
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPullPreview(null);
+                          setExpandedPreviewKey(null);
+                        }}
+                        className="rounded-md border border-[#DED6C5] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#6B5F49] hover:bg-[#EFE8DA]"
+                      >
+                        Batal
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="space-y-2.5">
+                    {pullPreview.details.map((detail) => {
+                      const isChecked = Boolean(selectedTabs[detail.key]);
+                      const isExpanded = expandedPreviewKey === detail.key;
+                      return (
+                        <div
+                          key={detail.key}
+                          className={`overflow-hidden rounded-xl border bg-white transition ${
+                            isChecked ? 'border-[#16794B]/45 shadow-sm' : 'border-[#E6DFD0] opacity-75'
+                          }`}
+                        >
+                          <div className="flex items-start gap-3 px-3.5 py-3">
+                            <input
+                              type="checkbox"
+                              checked={isChecked}
+                              onChange={(e) =>
+                                setSelectedTabs((prev) => ({
+                                  ...prev,
+                                  [detail.key]: e.target.checked,
+                                }))
+                              }
+                              aria-label={`Pilih ${detail.label}`}
+                              className="mt-1 h-4 w-4 shrink-0 cursor-pointer accent-[#16794B]"
+                            />
+                            <div className="min-w-0 flex-1">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="min-w-0">
+                                  <p className="text-[13px] font-bold text-[#1A1610]">
+                                    {detail.label}{' '}
+                                    <span className="font-normal text-[#7D7058]">
+                                      · &ldquo;{detail.sheetTitle}&rdquo;
+                                    </span>
+                                  </p>
+                                </div>
+                                <div className="font-num flex flex-wrap items-center gap-1.5 text-[11px]">
+                                  <span className="rounded bg-[#EEF6F1] px-2 py-0.5 font-bold text-[#16794B]">
+                                    {detail.rowCount} baris valid
+                                  </span>
+                                  {detail.skippedCount > 0 && (
+                                    <span className="rounded bg-amber-50 px-2 py-0.5 font-bold text-amber-800 ring-1 ring-amber-200">
+                                      {detail.skippedCount} dilewati
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+
+                              <div className="font-num mt-1.5 flex flex-wrap items-baseline gap-x-3 gap-y-0.5 text-[12px]">
+                                <span className="font-bold text-[#1A1610]">
+                                  {detail.headlineMetric}
+                                </span>
+                                <span className="text-[#6B5F49]">{detail.secondaryMetric}</span>
+                              </div>
+
+                              <p className="mt-1 text-[11px] leading-snug text-[#7D7058]">
+                                Header baris {detail.headerRowNumber} · Kolom:{' '}
+                                {detail.detectedColumns.length > 0
+                                  ? detail.detectedColumns.join(', ')
+                                  : 'Default posisi'}
+                              </p>
+
+                              {detail.sampleRows.length > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setExpandedPreviewKey((prev) =>
+                                      prev === detail.key ? null : detail.key
+                                    )
+                                  }
+                                  className="mt-2 inline-flex items-center gap-1 text-[11px] font-bold text-[#9F710F] hover:text-[#7C570A]"
+                                >
+                                  {isExpanded ? (
+                                    <>
+                                      <ChevronUp className="h-3.5 w-3.5" />
+                                      Sembunyikan Contoh
+                                    </>
+                                  ) : (
+                                    <>
+                                      <ChevronDown className="h-3.5 w-3.5" />
+                                      Lihat Contoh ({detail.sampleRows.length} baris pertama)
+                                    </>
+                                  )}
+                                </button>
+                              )}
+                            </div>
+                          </div>
+
+                          {isExpanded && detail.sampleRows.length > 0 && (
+                            <div className="table-scroll overflow-x-auto border-t border-[#EFE8DA] bg-[#FAF7F0] px-3.5 py-2.5">
+                              <table className="w-full min-w-[440px] text-left text-[11px]">
+                                <tbody>
+                                  {detail.sampleRows.map((row, idx) => (
+                                    <tr
+                                      key={idx}
+                                      className="border-b border-[#EAE2D1] last:border-b-0"
+                                    >
+                                      <td className="font-num whitespace-nowrap py-1.5 pr-3 text-[#6B5F49]">
+                                        {row.col1}
+                                      </td>
+                                      <td className="max-w-[160px] truncate py-1.5 pr-3 font-semibold text-[#1A1610]">
+                                        {row.col2}
+                                      </td>
+                                      <td className="max-w-[200px] truncate py-1.5 pr-3 text-[#4B4131]">
+                                        {row.col3}
+                                      </td>
+                                      <td className="font-num whitespace-nowrap py-1.5 text-right font-bold text-[#16794B]">
+                                        {row.col4}
+                                      </td>
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              </table>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {(() => {
+                    const checkedCount = pullPreview.details.filter(
+                      (d) => selectedTabs[d.key]
+                    ).length;
+                    return (
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#E6DFD0] pt-3">
+                        <span className="text-[11.5px] font-medium text-[#5C513D]">
+                          {checkedCount} dari {pullPreview.details.length} tab dipilih
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPullPreview(null);
+                              setExpandedPreviewKey(null);
+                            }}
+                            className="h-9 rounded-lg border border-[#DED6C5] bg-white px-4 text-[12.5px] font-semibold text-[#3C3325]"
+                          >
+                            Batal
+                          </button>
+                          <MagneticButton
+                            onClick={applySelectedPull}
+                            disabled={checkedCount === 0}
+                            className="h-9 rounded-lg bg-[#16794B] px-4 text-[12.5px] font-bold text-white hover:bg-[#146A42] disabled:opacity-50"
+                          >
+                            Terapkan Tab Terpilih ({checkedCount}) &amp; Simpan
+                          </MagneticButton>
+                        </div>
+                      </div>
+                    );
+                  })()}
+                </div>
+              ) : pendingConfirm === 'push' ? (
                 <div className="space-y-3 rounded-xl border-2 border-[#C99B34] bg-[#FCF8EE] p-4">
                   <div className="flex items-start gap-2.5">
                     <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-[#9F710F]" />
                     <div>
                       <h4 className="text-[14px] font-bold text-[#1A1610]">
-                        {pendingConfirm === 'pull'
-                          ? `Tarik & Ganti Data Lokal dari "${linkedSpreadsheet?.title}"?`
-                          : `Perbarui Spreadsheet "${linkedSpreadsheet?.title}" di Google Sheets?`}
+                        {`Perbarui Spreadsheet "${linkedSpreadsheet?.title}" di Google Sheets?`}
                       </h4>
                       <p className="mt-1 text-[12.5px] leading-relaxed text-[#4B4131]">
-                        {pendingConfirm === 'pull'
-                          ? 'Semua data pada tab yang cocok (Rekapan Pembelian, Catatan Masak, Stock LM, Silver King, Pengeluaran Cash, dan Bekasi) akan dimuat dari Google Sheets dan menggantikan data lokal saat ini.'
-                          : `Seluruh baris data saat ini (${state.purchases.length} pembelian, ${state.catatanMasak.length} masak, ${state.stockLM.length} LM, ${state.stockSilver.length} Silver, ${state.pengeluaranCash.length} cash, ${state.pengeluaranBekasi.length} bekasi) akan ditulis ulang ke tab yang cocok pada spreadsheet Google Anda.`}
+                        {`Seluruh baris data saat ini (${state.purchases.length} pembelian, ${state.catatanMasak.length} masak, ${state.stockLM.length} LM, ${state.stockSilver.length} Silver, ${state.pengeluaranCash.length} cash, ${state.pengeluaranBekasi.length} bekasi) akan ditulis ulang ke tab yang cocok pada spreadsheet Google Anda.`}
                       </p>
                     </div>
                   </div>
@@ -360,18 +592,10 @@ export function GoogleSyncModal({
                       Batal
                     </button>
                     <MagneticButton
-                      onClick={() =>
-                        void (pendingConfirm === 'pull' ? executePull() : executePush())
-                      }
-                      className={`h-9 rounded-lg px-4 text-[12.5px] font-bold text-white ${
-                        pendingConfirm === 'pull'
-                          ? 'bg-[#16794B] hover:bg-[#146A42]'
-                          : 'bg-[#B88719] hover:bg-[#9F710F]'
-                      }`}
+                      onClick={() => void executePush()}
+                      className="h-9 rounded-lg bg-[#B88719] px-4 text-[12.5px] font-bold text-white hover:bg-[#9F710F]"
                     >
-                      {pendingConfirm === 'pull'
-                        ? 'Ya, Tarik dari Sheets'
-                        : 'Ya, Kirim ke Sheets'}
+                      Ya, Kirim ke Sheets
                     </MagneticButton>
                   </div>
                 </div>
@@ -391,6 +615,7 @@ export function GoogleSyncModal({
                         type="button"
                         onClick={() => {
                           onLinkSpreadsheet(null);
+                          setPullPreview(null);
                           setSuccessMsg(null);
                           void loadFiles('');
                         }}
@@ -433,12 +658,12 @@ export function GoogleSyncModal({
 
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                     <MagneticButton
-                      onClick={() => setPendingConfirm('pull')}
+                      onClick={() => void loadPullPreview()}
                       disabled={busyAction !== null}
                       className="flex h-11 items-center justify-center gap-2 rounded-xl bg-[#16794B] px-4 text-[13px] font-bold text-white hover:bg-[#146A42] disabled:opacity-60"
                     >
                       <CloudDownload className="h-4 w-4" />
-                      {busyAction === 'pull' ? 'Menarik data...' : 'Tarik Data dari Sheets'}
+                      {busyAction === 'pull' ? 'Membaca detail...' : 'Tarik Data dari Sheets'}
                     </MagneticButton>
                     <MagneticButton
                       onClick={() => setPendingConfirm('push')}

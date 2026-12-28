@@ -11,6 +11,13 @@ import {
   formatDateID,
   parseIndonesianNumber,
 } from '../utils/formatters';
+import {
+  isCashTopUp,
+  normalizeBekasiCategory,
+  parseExpenseSheetRows,
+  repairStockItem,
+  resolveStockStatusAndBuyer,
+} from '../utils/calculations';
 
 export interface DriveSpreadsheetFile {
   id: string;
@@ -130,8 +137,8 @@ export function resolveSemurniSheetMapping(sheetTitles: string[]): SheetTabMappi
     catatan: findMatchingSheet(sheetTitles, ['CATATAN MASAK']),
     stockLM: findMatchingSheet(sheetTitles, ['STOCK LM', 'STOK LM']),
     stockSilver: findMatchingSheet(sheetTitles, ['STOCK SILVER KING', 'STOK SILVER', 'SILVER KING']),
-    cash: findMatchingSheet(sheetTitles, ['PENGELUARAN CASH', 'CASH']),
-    bekasi: findMatchingSheet(sheetTitles, ['PENGELUARAN BEKASI', 'BEKASI']),
+    cash: findMatchingSheet(sheetTitles, ['PENGELUARAN CASH', 'KAS CASH', 'CASH']),
+    bekasi: findMatchingSheet(sheetTitles, ['PENGELUARAN BEKASI', 'KAS BEKASI', 'BEKASI']),
   };
 }
 
@@ -142,72 +149,288 @@ function toISO(raw: string): string {
   return ddmmyyyyToISO(trimmed);
 }
 
-function parsePurchasesRows(rows: string[][]): GoldPurchase[] {
-  const out: GoldPurchase[] = [];
-  for (let i = 1; i < rows.length; i += 1) {
-    const cols = rows[i] || [];
-    const tanggalISO = toISO(cols[1] || '');
-    if (!tanggalISO) continue;
-    const rawKadar = (cols[3] || '').trim();
-    const cleanedKadar =
-      rawKadar.includes('(') && !rawKadar.includes(')') ? `${rawKadar})` : rawKadar;
-    const noVal = Number.parseInt(cols[0] || '', 10) || out.length + 1;
-    const beratKotor = parseIndonesianNumber(cols[4]);
-    const beratBersih = parseIndonesianNumber(cols[5]);
-    const selisihBatuRaw = parseIndonesianNumber(cols[6]);
-    const selisihBatu = selisihBatuRaw > 0 ? selisihBatuRaw : Math.max(0, beratKotor - beratBersih);
-    out.push({
-      id: `gs-rp-${noVal}-${tanggalISO}-${cols[2] || i}`,
-      no: noVal,
-      tanggal: tanggalISO,
-      kode: (cols[2] || '').trim(),
-      kadar: cleanedKadar,
-      beratKotor,
-      beratBersih,
-      selisihBatu: Number(selisihBatu.toFixed(3)),
-      kategori: (cols[7] || 'PERHIASAN').trim().toUpperCase(),
-      nominal: parseIndonesianNumber(cols[8]),
-      pembayaranCash: parseIndonesianNumber(cols[9]),
-      pembayaranTransferAdmin: parseIndonesianNumber(cols[10]),
-      nominalJualOP: parseIndonesianNumber(cols[11]),
-      kodeMasak: (cols[12] || '1').trim(),
-      bank: (cols[13] || '-').trim(),
-      namaRekening: (cols[14] || '-').trim(),
-      nomorRekening: (cols[15] || '-').trim(),
-      rekeningPengirim: (cols[16] || '').trim(),
-    });
-  }
-  return out;
+function normHdr(raw: string | undefined): string {
+  return String(raw || '')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9\s/+:]+/g, ' ')
+    .replace(/\s+/g, ' ');
 }
 
-function parseCatatanRows(rows: string[][]): CatatanMasak[] {
-  const out: CatatanMasak[] = [];
-  for (let i = 1; i < rows.length; i += 1) {
+function findHeaderRow(
+  rows: string[][],
+  scoreFn: (headerNorm: string[]) => number
+): { rowIndex: number; score: number } {
+  const limit = Math.min(rows.length, 12);
+  let best = { rowIndex: 0, score: 0 };
+  for (let r = 0; r < limit; r += 1) {
+    const score = scoreFn((rows[r] || []).map(normHdr));
+    if (score > best.score) {
+      best = { rowIndex: r, score };
+    }
+  }
+  return best;
+}
+
+function findIdx(
+  norm: string[],
+  predicates: Array<(h: string) => boolean>,
+  exclude: number[] = []
+): number {
+  for (const pred of predicates) {
+    const idx = norm.findIndex((h, i) => h.length > 0 && !exclude.includes(i) && pred(h));
+    if (idx !== -1) return idx;
+  }
+  return -1;
+}
+
+function isFooterSummary(text: string): boolean {
+  const upper = String(text || '').trim().toUpperCase();
+  if (!upper) return false;
+  return /^(TOTAL|SUB\s*TOTAL|SUBTOTAL|GRAND\s*TOTAL|JUMLAH|SALDO\s*AKHIR|SISA\s*SALDO|RINGKASAN)\b/.test(
+    upper
+  );
+}
+
+function nonNegNum(val: string | undefined): number {
+  const n = parseIndonesianNumber(val);
+  return Number.isFinite(n) && n >= 0 ? n : Math.abs(n || 0);
+}
+
+function parsePurchasesRows(rows: string[][]): {
+  items: GoldPurchase[];
+  headerRowNumber: number;
+  skippedRows: number;
+  detectedColumns: string[];
+  rawHeaderRow: string[];
+} {
+  const score = (norm: string[]) =>
+    [
+      findIdx(norm, [(h) => h === 'TANGGAL' || h === 'TGL']),
+      findIdx(norm, [(h) => h === 'KODE' || h === 'KODE NOTA']),
+      findIdx(norm, [(h) => h.includes('KADAR')]),
+      findIdx(norm, [(h) => h.includes('BERSIH')]),
+      findIdx(norm, [(h) => h === 'NOMINAL' || /\bNOMINAL\b/.test(h)]),
+      findIdx(norm, [(h) => h.includes('KATEGORI')]),
+      findIdx(norm, [(h) => /\bBANK\b/.test(h)]),
+    ].filter((i) => i !== -1).length;
+
+  const { rowIndex, score: hdrScore } = findHeaderRow(rows, score);
+  const matched = hdrScore >= 3;
+  const rawHeaderRow = matched ? rows[rowIndex] || [] : rows[0] || [];
+  const norm = rawHeaderRow.map(normHdr);
+
+  const idxNo = matched ? findIdx(norm, [(h) => h === 'NO' || h === 'NOMOR']) : 0;
+  const idxTgl = matched
+    ? findIdx(norm, [(h) => h === 'TANGGAL' || h === 'TGL', (h) => /\bTANGGAL\b/.test(h)])
+    : 1;
+  const idxKode = matched
+    ? findIdx(norm, [(h) => h === 'KODE' || h === 'KODE NOTA', (h) => /\bKODE\b/.test(h) && !h.includes('MASAK')])
+    : 2;
+  const idxKadar = matched ? findIdx(norm, [(h) => h.includes('KADAR')]) : 3;
+  const idxKotor = matched ? findIdx(norm, [(h) => h.includes('KOTOR')]) : 4;
+  const idxBersih = matched ? findIdx(norm, [(h) => h.includes('BERSIH')]) : 5;
+  const idxBatu = matched ? findIdx(norm, [(h) => h.includes('BATU') || h.includes('SELISIH')]) : 6;
+  const idxKat = matched ? findIdx(norm, [(h) => h.includes('KATEGORI') || h.includes('JENIS')]) : 7;
+  const idxNom = matched
+    ? findIdx(norm, [
+        (h) => h === 'NOMINAL' || h === 'NOMINAL BELI',
+        (h) => /\bNOMINAL\b/.test(h) && !h.includes('CASH') && !h.includes('TRANSFER') && !h.includes('JUAL') && !h.includes('PEMBAYA'),
+      ])
+    : 8;
+  const idxCash = matched
+    ? findIdx(norm, [(h) => h.includes('CASH') || h.includes('TUNAI')])
+    : 9;
+  const idxTf = matched
+    ? findIdx(norm, [(h) => h.includes('TRANSFER') || h.includes('TRANFER') || h.includes('ADMIN')])
+    : 10;
+  const idxJualOP = matched
+    ? findIdx(norm, [(h) => h.includes('JUAL') || h.includes('O:P')])
+    : 11;
+  const idxKodeMasak = matched ? findIdx(norm, [(h) => h.includes('MASAK')]) : 12;
+  const idxBank = matched ? findIdx(norm, [(h) => h === 'BANK', (h) => /\bBANK\b/.test(h)]) : 13;
+  const idxNamaRek = matched
+    ? findIdx(norm, [(h) => h.includes('NAMA REKENING') || h.includes('NAMA REK'), (h) => h.includes('ATAS NAMA')])
+    : 14;
+  const idxNoRek = matched
+    ? findIdx(norm, [(h) => h.includes('NOMOR REKENING') || h.includes('NO REK') || h.includes('NO. REK')])
+    : 15;
+  const idxPengirim = matched
+    ? findIdx(norm, [(h) => h.includes('PENGIRIM') || h.includes('SUMBER')])
+    : 16;
+
+  const detectedColumns = [
+    idxTgl >= 0 ? 'TANGGAL' : '',
+    idxKode >= 0 ? 'KODE' : '',
+    idxKadar >= 0 ? 'KADAR' : '',
+    idxKotor >= 0 ? 'BERAT KOTOR' : '',
+    idxBersih >= 0 ? 'BERAT BERSIH' : '',
+    idxNom >= 0 ? 'NOMINAL' : '',
+    idxCash >= 0 ? 'CASH' : '',
+    idxTf >= 0 ? 'TRANSFER' : '',
+    idxBank >= 0 ? 'BANK' : '',
+    idxNamaRek >= 0 ? 'NAMA REK' : '',
+  ].filter(Boolean);
+
+  const cell = (cols: string[], idx: number) => (idx >= 0 ? String(cols[idx] ?? '').trim() : '');
+  const out: GoldPurchase[] = [];
+  let skippedRows = 0;
+  let lastTanggal = '';
+  const startRow = matched ? rowIndex + 1 : 1;
+
+  for (let i = startRow; i < rows.length; i += 1) {
     const cols = rows[i] || [];
-    const tanggal = toISO(cols[1] || '');
-    if (!tanggal && !cols[2]) continue;
-    const no = Number.parseInt(cols[0] || '', 10) || out.length + 1;
-    const beratMasuk = parseIndonesianNumber(cols[3]);
-    const beratHasil24k = parseIndonesianNumber(cols[4]);
-    const susutGram = cols[5]
-      ? parseIndonesianNumber(cols[5])
-      : Math.max(0, beratMasuk - beratHasil24k);
+    if (!cols.some((c) => String(c ?? '').trim().length > 0)) continue;
+    const rawTgl = cell(cols, idxTgl);
+    const rawKode = cell(cols, idxKode);
+    const rawKat = cell(cols, idxKat);
+    if (isFooterSummary(cell(cols, idxNo)) || isFooterSummary(rawTgl) || isFooterSummary(rawKode) || isFooterSummary(rawKat)) {
+      skippedRows += 1;
+      continue;
+    }
+    const parsedTgl = toISO(rawTgl);
+    if (parsedTgl) lastTanggal = parsedTgl;
+
+    const beratKotor = nonNegNum(cell(cols, idxKotor));
+    const beratBersih = nonNegNum(cell(cols, idxBersih));
+    const nominal = Math.round(nonNegNum(cell(cols, idxNom)));
+    const pembayaranCash = Math.round(nonNegNum(cell(cols, idxCash)));
+    const pembayaranTransferAdmin = Math.round(nonNegNum(cell(cols, idxTf)));
+
+    if (!parsedTgl && !rawKode && beratBersih <= 0 && nominal <= 0) {
+      skippedRows += 1;
+      continue;
+    }
+    const tanggalISO = parsedTgl || lastTanggal || new Date().toISOString().slice(0, 10);
+    const rawKadar = cell(cols, idxKadar);
+    const cleanedKadar =
+      rawKadar.includes('(') && !rawKadar.includes(')') ? `${rawKadar})` : rawKadar;
+    const noParsed = Number.parseInt(cell(cols, idxNo).replace(/[^0-9]/g, ''), 10);
+    const noVal = Number.isFinite(noParsed) && noParsed > 0 ? noParsed : out.length + 1;
+    const selisihBatuRaw = nonNegNum(cell(cols, idxBatu));
+    const selisihBatu = selisihBatuRaw > 0 ? selisihBatuRaw : Math.max(0, beratKotor - beratBersih);
+    const safeKodeKey = (rawKode || `row${i}`).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 24) || `r${i}`;
+
+    out.push({
+      id: `gs-rp-${noVal}-${tanggalISO}-${safeKodeKey}-${i}`,
+      no: noVal,
+      tanggal: tanggalISO,
+      kode: rawKode,
+      kadar: cleanedKadar,
+      beratKotor: beratKotor || beratBersih,
+      beratBersih,
+      selisihBatu: Number(selisihBatu.toFixed(3)),
+      kategori: (rawKat || 'PERHIASAN').toUpperCase(),
+      nominal: nominal || pembayaranCash + pembayaranTransferAdmin,
+      pembayaranCash,
+      pembayaranTransferAdmin,
+      nominalJualOP: Math.round(nonNegNum(cell(cols, idxJualOP))),
+      kodeMasak: cell(cols, idxKodeMasak) || '1',
+      bank: cell(cols, idxBank) || '-',
+      namaRekening: cell(cols, idxNamaRek) || '-',
+      nomorRekening: cell(cols, idxNoRek) || '-',
+      rekeningPengirim: cell(cols, idxPengirim),
+    });
+  }
+  return {
+    items: out,
+    headerRowNumber: (matched ? rowIndex : 0) + 1,
+    skippedRows,
+    detectedColumns,
+    rawHeaderRow,
+  };
+}
+
+function parseCatatanRows(rows: string[][]): {
+  items: CatatanMasak[];
+  headerRowNumber: number;
+  skippedRows: number;
+  detectedColumns: string[];
+} {
+  const score = (norm: string[]) =>
+    [
+      findIdx(norm, [(h) => h === 'TANGGAL' || h === 'TGL']),
+      findIdx(norm, [(h) => h.includes('MASAK') && h.includes('KODE')]),
+      findIdx(norm, [(h) => h.includes('MASUK')]),
+      findIdx(norm, [(h) => h.includes('HASIL') || h.includes('24K')]),
+      findIdx(norm, [(h) => h.includes('MODAL')]),
+      findIdx(norm, [(h) => h.includes('PENJUALAN')]),
+      findIdx(norm, [(h) => h.includes('LABA')]),
+    ].filter((i) => i !== -1).length;
+
+  const { rowIndex, score: hdrScore } = findHeaderRow(rows, score);
+  const matched = hdrScore >= 3;
+  const norm = (matched ? rows[rowIndex] || [] : rows[0] || []).map(normHdr);
+
+  const idxNo = matched ? findIdx(norm, [(h) => h === 'NO' || h === 'NOMOR']) : 0;
+  const idxTgl = matched ? findIdx(norm, [(h) => h === 'TANGGAL' || h === 'TGL', (h) => /\bTANGGAL\b/.test(h)]) : 1;
+  const idxKode = matched ? findIdx(norm, [(h) => h.includes('KODE')]) : 2;
+  const idxMasuk = matched ? findIdx(norm, [(h) => h.includes('MASUK')]) : 3;
+  const idxHasil = matched ? findIdx(norm, [(h) => h.includes('HASIL') || h.includes('24K')]) : 4;
+  const idxSusutG = matched ? findIdx(norm, [(h) => h.includes('SUSUT') && !h.includes('%')]) : 5;
+  const idxModal = matched ? findIdx(norm, [(h) => h.includes('MODAL')]) : 7;
+  const idxBiaya = matched ? findIdx(norm, [(h) => h.includes('BIAYA')]) : 8;
+  const idxHarga = matched ? findIdx(norm, [(h) => h.includes('HARGA')]) : 9;
+  const idxJual = matched ? findIdx(norm, [(h) => h.includes('PENJUALAN') || h.includes('TOTAL JUAL')]) : 10;
+  const idxLaba = matched ? findIdx(norm, [(h) => h.includes('LABA')]) : 11;
+  const idxPembeli = matched ? findIdx(norm, [(h) => h.includes('PEMBELI')]) : 12;
+  const idxKet = matched ? findIdx(norm, [(h) => h.includes('KETERANGAN') || h.includes('CATATAN')]) : 13;
+
+  const detectedColumns = [
+    idxTgl >= 0 ? 'TANGGAL' : '',
+    idxKode >= 0 ? 'KODE MASAK' : '',
+    idxMasuk >= 0 ? 'BERAT MASUK' : '',
+    idxHasil >= 0 ? 'HASIL 24K' : '',
+    idxModal >= 0 ? 'MODAL' : '',
+    idxJual >= 0 ? 'PENJUALAN' : '',
+    idxLaba >= 0 ? 'LABA' : '',
+  ].filter(Boolean);
+
+  const cell = (cols: string[], idx: number) => (idx >= 0 ? String(cols[idx] ?? '').trim() : '');
+  const out: CatatanMasak[] = [];
+  let skippedRows = 0;
+  let lastTanggal = '';
+  const startRow = matched ? rowIndex + 1 : 1;
+
+  for (let i = startRow; i < rows.length; i += 1) {
+    const cols = rows[i] || [];
+    if (!cols.some((c) => String(c ?? '').trim().length > 0)) continue;
+    const rawTgl = cell(cols, idxTgl);
+    const rawKode = cell(cols, idxKode);
+    if (isFooterSummary(cell(cols, idxNo)) || isFooterSummary(rawTgl) || isFooterSummary(rawKode)) {
+      skippedRows += 1;
+      continue;
+    }
+    const parsedTgl = toISO(rawTgl);
+    if (parsedTgl) lastTanggal = parsedTgl;
+    const beratMasuk = nonNegNum(cell(cols, idxMasuk));
+    const beratHasil24k = nonNegNum(cell(cols, idxHasil));
+    if (!parsedTgl && !rawKode && beratMasuk <= 0 && beratHasil24k <= 0) {
+      skippedRows += 1;
+      continue;
+    }
+    const noParsed = Number.parseInt(cell(cols, idxNo).replace(/[^0-9]/g, ''), 10);
+    const no = Number.isFinite(noParsed) && noParsed > 0 ? noParsed : out.length + 1;
+    const susutRaw = cell(cols, idxSusutG);
+    const susutGram = susutRaw ? parseIndonesianNumber(susutRaw) : Math.max(0, beratMasuk - beratHasil24k);
     const susutPersen = beratMasuk > 0 ? (susutGram / beratMasuk) * 100 : 0;
-    const modalEmas = parseIndonesianNumber(cols[7]);
-    const biayaMasak = parseIndonesianNumber(cols[8]);
-    const hargaJualPerGram = parseIndonesianNumber(cols[9]);
-    const totalPenjualan = cols[10]
-      ? parseIndonesianNumber(cols[10])
+    const modalEmas = Math.round(nonNegNum(cell(cols, idxModal)));
+    const biayaMasak = Math.round(nonNegNum(cell(cols, idxBiaya)));
+    const hargaJualPerGram = Math.round(nonNegNum(cell(cols, idxHarga)));
+    const jualRaw = cell(cols, idxJual);
+    const totalPenjualan = jualRaw
+      ? Math.round(nonNegNum(jualRaw))
       : Math.round(beratHasil24k * hargaJualPerGram);
-    const labaBersih = cols[11]
-      ? parseIndonesianNumber(cols[11])
+    const labaRaw = cell(cols, idxLaba);
+    const labaBersih = labaRaw
+      ? Math.round(parseIndonesianNumber(labaRaw))
       : totalPenjualan - modalEmas - biayaMasak;
 
     out.push({
       id: `gs-cm-${no}-${i}`,
       no,
-      tanggal: tanggal || new Date().toISOString().slice(0, 10),
-      kodeMasak: (cols[2] || '1').trim(),
+      tanggal: parsedTgl || lastTanggal || new Date().toISOString().slice(0, 10),
+      kodeMasak: rawKode || '1',
       beratMasuk,
       beratHasil24k,
       susutGram: Number(susutGram.toFixed(3)),
@@ -217,89 +440,323 @@ function parseCatatanRows(rows: string[][]): CatatanMasak[] {
       hargaJualPerGram,
       totalPenjualan,
       labaBersih,
-      pembeli: (cols[12] || '').trim(),
-      keterangan: (cols[13] || '').trim(),
+      pembeli: cell(cols, idxPembeli),
+      keterangan: cell(cols, idxKet),
     });
   }
-  return out;
+  return {
+    items: out,
+    headerRowNumber: (matched ? rowIndex : 0) + 1,
+    skippedRows,
+    detectedColumns,
+  };
 }
 
-function parseStockRows(rows: string[][], kind: StockKind): StockItem[] {
+export function parseStockRows(
+  rows: string[][],
+  kind: StockKind
+): {
+  items: StockItem[];
+  headerRowNumber: number;
+  skippedRows: number;
+  detectedColumns: string[];
+} {
+  const isPerGramHeader = (h: string) =>
+    /(\/\s*G(?:R|RAM)?\b|\bPER\s*G(?:R|RAM)?\b|\bG(?:R|RAM)\b)/.test(h);
+
+  const score = (norm: string[]) =>
+    [
+      findIdx(norm, [(h) => h.includes('TANGGAL') || h.includes('TGL')]),
+      findIdx(norm, [(h) => h.includes('BRAND') || h.includes('MERK')]),
+      findIdx(norm, [(h) => h.includes('BERAT')]),
+      findIdx(norm, [(h) => h.includes('NOMINAL BELI') || h.includes('BELI')]),
+      findIdx(norm, [(h) => h.includes('STATUS') || h.includes('KONDISI')]),
+      findIdx(norm, [(h) => h.includes('KODE')]),
+      findIdx(norm, [(h) => h.includes('JUAL') && isPerGramHeader(h)]),
+      findIdx(norm, [(h) => h.includes('PEMBELI') || h.includes('BUYER')]),
+    ].filter((i) => i !== -1).length;
+
+  const { rowIndex, score: hdrScore } = findHeaderRow(rows, score);
+  const matched = hdrScore >= 3;
+  const norm = (matched ? rows[rowIndex] || [] : rows[0] || []).map(normHdr);
+
+  const idxNo = matched ? findIdx(norm, [(h) => h === 'NO' || h === 'NOMOR']) : 0;
+  const idxTglBeli = matched
+    ? findIdx(norm, [
+        (h) => h.includes('BELI') && (h.includes('TANGGAL') || h.includes('TGL')),
+        (h) => /\b(TANGGAL|TGL)\b/.test(h) && !h.includes('JUAL') && !h.includes('TERJUAL'),
+      ])
+    : 1;
+  const idxKode = matched ? findIdx(norm, [(h) => h.includes('KODE') && !h.includes('NOTA')]) : 2;
+  const idxBrand = matched ? findIdx(norm, [(h) => h.includes('BRAND') || h.includes('MERK')]) : 3;
+  const idxTahun = matched ? findIdx(norm, [(h) => h.includes('TAHUN') || h.includes('SERI')]) : 4;
+  const idxBerat = matched
+    ? findIdx(norm, [(h) => h.includes('BERAT') && !h.includes('HARGA') && !h.includes('JUAL') && !h.includes('BELI')])
+    : 5;
+  const idxKadar = matched ? findIdx(norm, [(h) => h.includes('KADAR')]) : 6;
+  const idxHBeli = matched
+    ? findIdx(norm, [
+        (h) => (h.includes('BELI') || h === 'HB' || h.startsWith('HB ')) && isPerGramHeader(h),
+        (h) => (h.includes('HARGA BELI') || h.includes('HRG BELI')) && !h.includes('TOTAL'),
+        (h) => (h.includes('BELI') && !h.includes('NOMINAL') && !h.includes('TOTAL') && !h.includes('TGL') && !h.includes('TANGGAL')) && !h.includes('JUAL'),
+      ])
+    : 7;
+  const idxNomBeli = matched
+    ? findIdx(norm, [
+        (h) => h.includes('NOMINAL BELI') || h.includes('TOTAL BELI') || h.includes('HARGA BELI TOTAL'),
+        (h) => h === 'MODAL' || h === 'TOTAL MODAL',
+      ], [idxHBeli].filter((x) => x !== -1))
+    : 8;
+  const idxSupplier = matched
+    ? findIdx(norm, [(h) => h.includes('SUPPLIER') || h.includes('SUPLIER') || h.includes('TOKO')])
+    : 9;
+  const idxStatus = matched
+    ? findIdx(norm, [
+        (h) => h === 'STATUS' || h.includes('STATUS'),
+        (h) => h.includes('KETERSEDIAAN') || h.includes('KONDISI') || h === 'STOK' || h === 'SOLD' || h.includes('TERJUAL / TERSEDIA') || h.includes('TERJUAL/TERSEDIA'),
+      ])
+    : 10;
+  const idxTglJual = matched
+    ? findIdx(norm, [
+        (h) => (h.includes('TANGGAL') || h.includes('TGL') || h.includes('DATE')) && (h.includes('JUAL') || h.includes('SOLD')),
+      ], [idxTglBeli].filter((x) => x !== -1))
+    : 11;
+  const idxHJual = matched
+    ? findIdx(norm, [
+        (h) => (h.includes('JUAL') || h === 'HJ' || h.startsWith('HJ ')) && isPerGramHeader(h) && !h.includes('TOTAL'),
+        (h) => (h.includes('HARGA JUAL') || h.includes('HRG JUAL') || h.includes('NOMINAL JUAL')) && !h.includes('TOTAL') && isPerGramHeader(h),
+        (h) => (h.includes('HARGA JUAL') || h.includes('HRG JUAL')) && !h.includes('TOTAL'),
+        (h) => /^HJ(\s*\/\s*G(?:R|RAM)?)?$/.test(h) || /^JUAL\s*\/\s*G(?:R|RAM)?$/.test(h) || /^JUAL\s+PER\s+G(?:R|RAM)?$/.test(h),
+      ], [idxHBeli, idxTglJual, idxStatus, idxNomBeli].filter((x) => x !== -1))
+    : 12;
+  const idxNomJual = matched
+    ? findIdx(norm, [
+        (h) =>
+          (h.includes('NOMINAL JUAL') ||
+            h.includes('NOMINAL TERJUAL') ||
+            h.includes('TOTAL JUAL') ||
+            h.includes('TOTAL PENJUALAN') ||
+            h.includes('HARGA JUAL TOTAL') ||
+            h.includes('TOTAL HARGA JUAL')) &&
+          !isPerGramHeader(h),
+        (h) =>
+          (h.includes('PENJUALAN') || h.includes('OMSET') || h === 'TERJUAL' || h === 'JUAL') &&
+          !isPerGramHeader(h),
+      ], [idxNomBeli, idxHJual, idxTglJual, idxStatus].filter((x) => x !== -1))
+    : 13;
+  const idxPembeli = matched
+    ? findIdx(norm, [
+        (h) => h.includes('PEMBELI') || h.includes('BUYER') || h.includes('CUSTOMER') || h.includes('CLIENT'),
+        (h) => h.includes('DIJUAL KE') || h.includes('JUAL KE') || h.includes('PENERIMA') || h.includes('TUJUAN') || h.includes('ATAS NAMA'),
+        (h) => h === 'KETERANGAN' || h === 'KET' || h === 'NAMA',
+      ], [idxSupplier, idxStatus, idxBrand].filter((x) => x !== -1))
+    : 14;
+  const idxLaba = matched ? findIdx(norm, [(h) => h.includes('LABA') || h.includes('PROFIT') || h.includes('UNTUNG')]) : 15;
+  const idxMetode = matched ? findIdx(norm, [(h) => h.includes('METODE') || h.includes('BAYAR')]) : 16;
+  const idxNota = matched ? findIdx(norm, [(h) => h.includes('NOTA')]) : 17;
+
+  const detectedColumns = [
+    idxTglBeli >= 0 ? 'TGL BELI' : '',
+    idxKode >= 0 ? 'KODE' : '',
+    idxBrand >= 0 ? 'BRAND' : '',
+    idxBerat >= 0 ? 'BERAT' : '',
+    idxNomBeli >= 0 ? 'NOMINAL BELI' : '',
+    idxStatus >= 0 ? 'STATUS' : '',
+    idxTglJual >= 0 ? 'TGL JUAL' : '',
+    idxHJual >= 0 ? 'JUAL/G' : '',
+    idxNomJual >= 0 ? 'NOMINAL JUAL' : '',
+    idxPembeli >= 0 ? 'PEMBELI' : '',
+    idxLaba >= 0 ? 'LABA' : '',
+  ].filter(Boolean);
+
+  const cell = (cols: string[], idx: number) => (idx >= 0 ? String(cols[idx] ?? '').trim() : '');
   const out: StockItem[] = [];
-  for (let i = 1; i < rows.length; i += 1) {
+  let skippedRows = 0;
+  let lastTanggal = '';
+  const startRow = matched ? rowIndex + 1 : 1;
+
+  for (let i = startRow; i < rows.length; i += 1) {
     const cols = rows[i] || [];
-    const tanggalBeli = toISO(cols[1] || '');
-    if (!tanggalBeli && !cols[2]) continue;
-    const no = Number.parseInt(cols[0] || '', 10) || out.length + 1;
-    const beratGram = parseIndonesianNumber(cols[5]);
-    const nominalBeli = parseIndonesianNumber(cols[8]);
-    const hargaBeliPerGram = cols[7]
-      ? parseIndonesianNumber(cols[7])
+    if (!cols.some((c) => String(c ?? '').trim().length > 0)) continue;
+    const rawTglBeli = cell(cols, idxTglBeli);
+    const rawKode = cell(cols, idxKode);
+    const rawBrand = cell(cols, idxBrand);
+    if (isFooterSummary(cell(cols, idxNo)) || isFooterSummary(rawTglBeli) || isFooterSummary(rawKode) || isFooterSummary(rawBrand)) {
+      skippedRows += 1;
+      continue;
+    }
+    const parsedTglBeli = toISO(rawTglBeli);
+    if (parsedTglBeli) lastTanggal = parsedTglBeli;
+    const beratGram = nonNegNum(cell(cols, idxBerat));
+    if (!parsedTglBeli && !rawKode && !rawBrand && beratGram <= 0) {
+      skippedRows += 1;
+      continue;
+    }
+    const noParsed = Number.parseInt(cell(cols, idxNo).replace(/[^0-9]/g, ''), 10);
+    const no = Number.isFinite(noParsed) && noParsed > 0 ? noParsed : out.length + 1;
+    const nominalBeli = Math.round(nonNegNum(cell(cols, idxNomBeli)));
+    const hargaBeliRaw = cell(cols, idxHBeli);
+    const hargaBeliPerGram = hargaBeliRaw
+      ? Math.round(nonNegNum(hargaBeliRaw))
       : beratGram > 0
       ? Math.round(nominalBeli / beratGram)
       : nominalBeli;
-    const rawStatus = (cols[10] || 'TERSEDIA').toUpperCase();
-    const status = rawStatus.includes('TERJUAL') ? 'TERJUAL' : 'TERSEDIA';
-    const tanggalJual = toISO(cols[11] || '') || undefined;
-    const hargaJualPerGram = cols[12] ? parseIndonesianNumber(cols[12]) : undefined;
-    const nominalJual = cols[13]
-      ? parseIndonesianNumber(cols[13])
-      : status === 'TERJUAL' && hargaJualPerGram
-      ? Math.round(beratGram * hargaJualPerGram)
-      : undefined;
-    const laba = cols[15]
-      ? parseIndonesianNumber(cols[15])
+    const tanggalJual = toISO(cell(cols, idxTglJual)) || undefined;
+    const hargaJualRaw = cell(cols, idxHJual);
+    const parsedHJNum = hargaJualRaw ? Math.round(nonNegNum(hargaJualRaw)) : 0;
+    const nomJualRaw = cell(cols, idxNomJual);
+    const parsedNJNum = nomJualRaw ? Math.round(nonNegNum(nomJualRaw)) : 0;
+
+    let hargaJualPerGram = parsedHJNum > 0 ? parsedHJNum : undefined;
+    let rawNomJualNum = parsedNJNum > 0 ? parsedNJNum : undefined;
+
+    // If only a single "HARGA JUAL" column exists (no separate TOTAL JUAL column),
+    // detect whether its value is total nominal or per-gram price for multi-gram bars.
+    if (
+      idxHJual >= 0 &&
+      idxNomJual === -1 &&
+      hargaJualPerGram !== undefined &&
+      beratGram > 1.05 &&
+      nominalBeli > 0 &&
+      hargaJualPerGram >= nominalBeli * 0.55
+    ) {
+      rawNomJualNum = hargaJualPerGram;
+      hargaJualPerGram = Math.round(rawNomJualNum / beratGram);
+    }
+
+    const { status, namaPembeli } = resolveStockStatusAndBuyer({
+      rawStatus: cell(cols, idxStatus),
+      rawBuyer: cell(cols, idxPembeli),
+      tanggalJual,
+      hargaJualPerGram,
+      nominalJual: rawNomJualNum,
+    });
+    const nominalJual =
+      rawNomJualNum !== undefined
+        ? rawNomJualNum
+        : status === 'TERJUAL' && hargaJualPerGram !== undefined && beratGram > 0
+        ? Math.round(beratGram * hargaJualPerGram)
+        : undefined;
+    if (hargaJualPerGram === undefined && nominalJual !== undefined && beratGram > 0) {
+      hargaJualPerGram = Math.round(nominalJual / beratGram);
+    }
+    const labaRaw = cell(cols, idxLaba);
+    const laba = labaRaw
+      ? Math.round(parseIndonesianNumber(labaRaw))
       : status === 'TERJUAL' && nominalJual !== undefined
       ? nominalJual - nominalBeli
       : undefined;
 
-    out.push({
-      id: `gs-${kind.toLowerCase()}-${no}-${i}`,
-      no,
-      kind,
-      tanggalBeli: tanggalBeli || new Date().toISOString().slice(0, 10),
-      kode: (cols[2] || `${kind}-${no}`).trim(),
-      brand: (cols[3] || (kind === 'LM' ? 'Antam LM' : 'Silver King')).trim(),
-      tahunSeri: (cols[4] || '').trim(),
-      beratGram,
-      kadar: (cols[6] || (kind === 'LM' ? '99,99%' : '99,9%')).trim(),
-      hargaBeliPerGram,
-      nominalBeli,
-      supplier: (cols[9] || '-').trim(),
-      status,
-      tanggalJual,
-      hargaJualPerGram,
-      nominalJual,
-      namaPembeli: (cols[14] || '').trim() || undefined,
-      laba,
-      metodeBayarJual: (cols[16] || '').trim() || undefined,
-      nomorNotaJual: (cols[17] || '').trim() || undefined,
-    });
+    out.push(
+      repairStockItem({
+        id: `gs-${kind.toLowerCase()}-${no}-${i}`,
+        no,
+        kind,
+        tanggalBeli: parsedTglBeli || lastTanggal || new Date().toISOString().slice(0, 10),
+        kode: rawKode || `${kind}-${no}`,
+        brand: rawBrand || (kind === 'LM' ? 'Antam LM' : 'Silver King'),
+        tahunSeri: cell(cols, idxTahun),
+        beratGram,
+        kadar: cell(cols, idxKadar) || (kind === 'LM' ? '99,99%' : '99,9%'),
+        hargaBeliPerGram,
+        nominalBeli,
+        supplier: cell(cols, idxSupplier) || '-',
+        status,
+        tanggalJual,
+        hargaJualPerGram,
+        nominalJual,
+        namaPembeli,
+        laba,
+        metodeBayarJual: cell(cols, idxMetode) || undefined,
+        nomorNotaJual: cell(cols, idxNota) || undefined,
+      })
+    );
   }
-  return out;
+  out.sort((a, b) => a.no - b.no || a.tanggalBeli.localeCompare(b.tanggalBeli));
+  return {
+    items: out,
+    headerRowNumber: (matched ? rowIndex : 0) + 1,
+    skippedRows,
+    detectedColumns,
+  };
 }
 
-function parseExpenseRows(rows: string[][], target: 'CASH' | 'BEKASI'): ExpenseEntry[] {
-  const out: ExpenseEntry[] = [];
-  for (let i = 1; i < rows.length; i += 1) {
-    const cols = rows[i] || [];
-    const tanggal = toISO(cols[1] || '');
-    const nominal = parseIndonesianNumber(cols[6]);
-    if (!tanggal && !cols[4] && nominal <= 0) continue;
-    const no = Number.parseInt(cols[0] || '', 10) || out.length + 1;
-    out.push({
-      id: `gs-${target.toLowerCase()}-${no}-${i}`,
-      no,
-      tanggal: tanggal || new Date().toISOString().slice(0, 10),
-      kodeNota: (cols[2] || '-').trim(),
-      kategori: (cols[3] || 'Operasional').trim(),
-      keterangan: (cols[4] || 'Pengeluaran').trim(),
-      penerima: (cols[5] || '-').trim(),
-      nominal,
-      catatan: (cols[7] || '').trim(),
-    });
-  }
-  return out;
+function parseExpenseRows(rows: string[][], target: 'CASH' | 'BEKASI'): {
+  items: ExpenseEntry[];
+  nonEmptyDataRows: number;
+  detectedColumns: string[];
+  headerRowNumber: number;
+} {
+  const prefix = target === 'CASH' ? 'gs-cash' : 'gs-bekasi';
+  const items = parseExpenseSheetRows(rows, target, prefix);
+  // Count approximate skipped rows cleanly by scanning non-empty rows after row 0
+  const hdrIdx = Math.max(
+    0,
+    rows.slice(0, 12).findIndex((r) => {
+      const joined = (r || []).map(normHdr).join(' ');
+      return (
+        (joined.includes('TANGGAL') || joined.includes('TGL')) &&
+        (joined.includes('KETERANGAN') ||
+          joined.includes('URAIAN') ||
+          joined.includes('BARANG') ||
+          joined.includes('BANYAKNYA') ||
+          joined.includes('HARGA SATUAN') ||
+          joined.includes('NOMINAL') ||
+          joined.includes('KELUAR'))
+      );
+    })
+  );
+  const nonEmptyDataRows = rows
+    .slice(hdrIdx + 1)
+    .filter((r) => (r || []).some((c) => String(c ?? '').trim().length > 0)).length;
+  const hdrNorm = (rows[hdrIdx] || []).map(normHdr);
+  const detectedColumns = [
+    hdrNorm.some((h) => /\b(TANGGAL|TGL)\b/.test(h)) ? 'TANGGAL' : '',
+    hdrNorm.some((h) => /\b(KODE|NOTA)\b/.test(h)) ? 'KODE NOTA' : '',
+    hdrNorm.some((h) => /\b(KATEGORI|TIPE|METODE|PEMBAYARAN)\b/.test(h))
+      ? target === 'CASH'
+        ? 'TIPE'
+        : 'KATEGORI'
+      : '',
+    hdrNorm.some((h) => /\b(KETERANGAN|URAIAN|KEPERLUAN|DESKRIPSI|BARANG|ITEM|KEBUTUHAN)\b/.test(h))
+      ? 'KETERANGAN'
+      : '',
+    target === 'BEKASI'
+      ? hdrNorm.some((h) => /\b(BANYAKNYA|BANYAK|QTY|QUANTITY|JML)\b/.test(h))
+        ? 'BANYAKNYA'
+        : ''
+      : hdrNorm.some((h) => /\b(PENERIMA|SUMBER|TUJUAN|TOKO)\b/.test(h))
+      ? 'SUMBER'
+      : '',
+    target === 'BEKASI' &&
+    hdrNorm.some((h) => /\b(HARGA\s*SATUAN|HRG\s*SATUAN|HARGA\/SATUAN|HARGA\s*PCS|UNIT\s*PRICE)\b/.test(h))
+      ? 'HARGA SATUAN'
+      : '',
+    hdrNorm.some((h) => /\b(MASUK|DEBIT|DEBET)\b/.test(h)) ? 'MASUK' : '',
+    hdrNorm.some((h) => /\b(KELUAR|KREDIT)\b/.test(h)) ? 'KELUAR' : '',
+    hdrNorm.some((h) => /\b(NOMINAL|JUMLAH|TOTAL)\b/.test(h)) ? 'NOMINAL' : '',
+  ].filter(Boolean);
+  return {
+    items,
+    nonEmptyDataRows,
+    detectedColumns,
+    headerRowNumber: hdrIdx + 1,
+  };
+}
+
+export type SyncTabKey = 'rekapan' | 'catatan' | 'stockLM' | 'stockSilver' | 'cash' | 'bekasi';
+
+export interface SheetPullDetail {
+  key: SyncTabKey;
+  label: string;
+  sheetTitle: string;
+  rowCount: number;
+  skippedCount: number;
+  headerRowNumber: number;
+  detectedColumns: string[];
+  headlineMetric: string;
+  secondaryMetric: string;
+  sampleRows: Array<{ col1: string; col2: string; col3: string; col4: string }>;
 }
 
 export interface PullSyncResult {
@@ -311,7 +768,12 @@ export interface PullSyncResult {
   pengeluaranCash?: ExpenseEntry[];
   pengeluaranBekasi?: ExpenseEntry[];
   summary: string[];
+  details: SheetPullDetail[];
 }
+
+const fmtRp = (v: number) => `Rp ${Math.round(v || 0).toLocaleString('id-ID')}`;
+const fmtGr = (v: number) =>
+  `${(v || 0).toLocaleString('id-ID', { minimumFractionDigits: 2, maximumFractionDigits: 3 })} g`;
 
 export async function pullLedgerFromSpreadsheet(
   accessToken: string,
@@ -319,7 +781,7 @@ export async function pullLedgerFromSpreadsheet(
   sheetTitles: string[]
 ): Promise<PullSyncResult> {
   const mapping = resolveSemurniSheetMapping(sheetTitles);
-  const keysToFetch: Array<{ key: keyof SheetTabMapping; title: string }> = [];
+  const keysToFetch: Array<{ key: SyncTabKey; title: string }> = [];
   if (mapping.rekapan) keysToFetch.push({ key: 'rekapan', title: mapping.rekapan });
   if (mapping.catatan) keysToFetch.push({ key: 'catatan', title: mapping.catatan });
   if (mapping.stockLM) keysToFetch.push({ key: 'stockLM', title: mapping.stockLM });
@@ -335,7 +797,7 @@ export async function pullLedgerFromSpreadsheet(
 
   const params = new URLSearchParams({ valueRenderOption: 'FORMATTED_VALUE' });
   for (const item of keysToFetch) {
-    const safeRange = `'${item.title.replace(/'/g, "''")}'!A1:R5000`;
+    const safeRange = `'${item.title.replace(/'/g, "''")}'!A1:Z5000`;
     params.append('ranges', safeRange);
   }
 
@@ -348,27 +810,138 @@ export async function pullLedgerFromSpreadsheet(
     accessToken
   );
 
-  const result: PullSyncResult = { mapping, summary: [] };
+  const result: PullSyncResult = { mapping, summary: [], details: [] };
   keysToFetch.forEach((item, idx) => {
     const rows = res.valueRanges?.[idx]?.values || [];
     if (item.key === 'rekapan') {
-      result.purchases = parsePurchasesRows(rows);
-      result.summary.push(`${item.title}: ${result.purchases.length} baris`);
+      const parsed = parsePurchasesRows(rows);
+      result.purchases = parsed.items;
+      const totNom = parsed.items.reduce((s, p) => s + p.nominal, 0);
+      const totBersih = parsed.items.reduce((s, p) => s + p.beratBersih, 0);
+      result.summary.push(`${item.title}: ${parsed.items.length} baris`);
+      result.details.push({
+        key: 'rekapan',
+        label: '1. Rekapan Pembelian',
+        sheetTitle: item.title,
+        rowCount: parsed.items.length,
+        skippedCount: parsed.skippedRows,
+        headerRowNumber: parsed.headerRowNumber,
+        detectedColumns: parsed.detectedColumns,
+        headlineMetric: fmtRp(totNom),
+        secondaryMetric: `Berat bersih ${fmtGr(totBersih)}`,
+        sampleRows: parsed.items.slice(0, 3).map((p) => ({
+          col1: formatDateID(p.tanggal),
+          col2: `${p.kode || '-'} · ${p.kategori}`,
+          col3: `${p.kadar || '-'} · ${fmtGr(p.beratBersih)}`,
+          col4: fmtRp(p.nominal),
+        })),
+      });
     } else if (item.key === 'catatan') {
-      result.catatanMasak = parseCatatanRows(rows);
-      result.summary.push(`${item.title}: ${result.catatanMasak.length} baris`);
-    } else if (item.key === 'stockLM') {
-      result.stockLM = parseStockRows(rows, 'LM');
-      result.summary.push(`${item.title}: ${result.stockLM.length} baris`);
-    } else if (item.key === 'stockSilver') {
-      result.stockSilver = parseStockRows(rows, 'SILVER');
-      result.summary.push(`${item.title}: ${result.stockSilver.length} baris`);
+      const parsed = parseCatatanRows(rows);
+      result.catatanMasak = parsed.items;
+      const totHasil = parsed.items.reduce((s, c) => s + c.beratHasil24k, 0);
+      const totLaba = parsed.items.reduce((s, c) => s + c.labaBersih, 0);
+      result.summary.push(`${item.title}: ${parsed.items.length} baris`);
+      result.details.push({
+        key: 'catatan',
+        label: '3. Catatan Masak',
+        sheetTitle: item.title,
+        rowCount: parsed.items.length,
+        skippedCount: parsed.skippedRows,
+        headerRowNumber: parsed.headerRowNumber,
+        detectedColumns: parsed.detectedColumns,
+        headlineMetric: fmtGr(totHasil),
+        secondaryMetric: `Laba ${fmtRp(totLaba)}`,
+        sampleRows: parsed.items.slice(0, 3).map((c) => ({
+          col1: formatDateID(c.tanggal),
+          col2: `Masak ${c.kodeMasak}`,
+          col3: `${fmtGr(c.beratMasuk)} → ${fmtGr(c.beratHasil24k)}`,
+          col4: fmtRp(c.labaBersih),
+        })),
+      });
+    } else if (item.key === 'stockLM' || item.key === 'stockSilver') {
+      const kind: StockKind = item.key === 'stockLM' ? 'LM' : 'SILVER';
+      const parsed = parseStockRows(rows, kind);
+      if (kind === 'LM') result.stockLM = parsed.items;
+      else result.stockSilver = parsed.items;
+      const avail = parsed.items.filter((s) => s.status === 'TERSEDIA').length;
+      const sold = parsed.items.filter((s) => s.status === 'TERJUAL').length;
+      const totModal = parsed.items.reduce((s, s2) => s + s2.nominalBeli, 0);
+      result.summary.push(`${item.title}: ${parsed.items.length} baris`);
+      result.details.push({
+        key: item.key,
+        label: kind === 'LM' ? '4. Stock LM' : '5. Stock Silver King',
+        sheetTitle: item.title,
+        rowCount: parsed.items.length,
+        skippedCount: parsed.skippedRows,
+        headerRowNumber: parsed.headerRowNumber,
+        detectedColumns: parsed.detectedColumns,
+        headlineMetric: `${avail} tersedia · ${sold} terjual`,
+        secondaryMetric: `Modal ${fmtRp(totModal)}`,
+        sampleRows: parsed.items.slice(0, 3).map((s) => ({
+          col1: formatDateID(s.tanggalBeli),
+          col2: `${s.brand} (${s.kode})`,
+          col3: `${fmtGr(s.beratGram)} · ${s.status}${s.namaPembeli ? ` (${s.namaPembeli})` : ''}${s.hargaJualPerGram ? ` · ${fmtRp(s.hargaJualPerGram)}/g` : ''}`,
+          col4: fmtRp(s.status === 'TERJUAL' && s.nominalJual ? s.nominalJual : s.nominalBeli),
+        })),
+      });
     } else if (item.key === 'cash') {
-      result.pengeluaranCash = parseExpenseRows(rows, 'CASH');
-      result.summary.push(`${item.title}: ${result.pengeluaranCash.length} baris`);
+      const parsed = parseExpenseRows(rows, 'CASH');
+      result.pengeluaranCash = parsed.items;
+      const totIn = parsed.items.filter(isCashTopUp).reduce((s, e) => s + e.nominal, 0);
+      const totOut = parsed.items.filter((e) => !isCashTopUp(e)).reduce((s, e) => s + e.nominal, 0);
+      result.summary.push(`${item.title}: ${parsed.items.length} baris`);
+      result.details.push({
+        key: 'cash',
+        label: '6. Pengeluaran Cash',
+        sheetTitle: item.title,
+        rowCount: parsed.items.length,
+        skippedCount: Math.max(0, parsed.nonEmptyDataRows - parsed.items.length),
+        headerRowNumber: parsed.headerRowNumber,
+        detectedColumns: parsed.detectedColumns,
+        headlineMetric: `Sisa ${fmtRp(totIn - totOut)}`,
+        secondaryMetric: `+Saldo ${fmtRp(totIn)} · Keluar ${fmtRp(totOut)}`,
+        sampleRows: parsed.items.slice(0, 3).map((e) => ({
+          col1: formatDateID(e.tanggal),
+          col2: isCashTopUp(e) ? '+ SALDO' : 'KELUAR',
+          col3: e.keterangan,
+          col4: `${isCashTopUp(e) ? '+' : ''}${fmtRp(e.nominal)}`,
+        })),
+      });
     } else if (item.key === 'bekasi') {
-      result.pengeluaranBekasi = parseExpenseRows(rows, 'BEKASI');
-      result.summary.push(`${item.title}: ${result.pengeluaranBekasi.length} baris`);
+      const parsed = parseExpenseRows(rows, 'BEKASI');
+      result.pengeluaranBekasi = parsed.items;
+      const totCash = parsed.items
+        .filter((e) => normalizeBekasiCategory(e.kategori) === 'CASH')
+        .reduce((s, e) => s + e.nominal, 0);
+      const totTf = parsed.items
+        .filter((e) => normalizeBekasiCategory(e.kategori) === 'TRANSFER')
+        .reduce((s, e) => s + e.nominal, 0);
+      result.summary.push(`${item.title}: ${parsed.items.length} baris`);
+      result.details.push({
+        key: 'bekasi',
+        label: '7. Pengeluaran Bekasi',
+        sheetTitle: item.title,
+        rowCount: parsed.items.length,
+        skippedCount: Math.max(0, parsed.nonEmptyDataRows - parsed.items.length),
+        headerRowNumber: parsed.headerRowNumber,
+        detectedColumns: parsed.detectedColumns,
+        headlineMetric: fmtRp(totCash + totTf),
+        secondaryMetric: `CASH ${fmtRp(totCash)} · TRANSFER ${fmtRp(totTf)}`,
+        sampleRows: parsed.items.slice(0, 3).map((e) => {
+          const qtyLabel = e.banyaknya || (e.penerima && e.penerima !== '-' ? e.penerima : '');
+          const hsLabel =
+            typeof e.hargaSatuan === 'number' && e.hargaSatuan > 0
+              ? ` @ ${fmtRp(e.hargaSatuan)}`
+              : '';
+          return {
+            col1: formatDateID(e.tanggal),
+            col2: normalizeBekasiCategory(e.kategori),
+            col3: `${e.keterangan}${qtyLabel ? ` · ${qtyLabel}` : ''}${hsLabel}`,
+            col4: fmtRp(e.nominal),
+          };
+        }),
+      });
     }
   });
 
@@ -532,30 +1105,61 @@ export async function pushLedgerToSpreadsheet(
   pushStock(mapping.stockLM, state.stockLM);
   pushStock(mapping.stockSilver, state.stockSilver);
 
-  const pushExpense = (title: string | null, items: ExpenseEntry[]) => {
+  const pushExpense = (title: string | null, items: ExpenseEntry[], target: 'CASH' | 'BEKASI') => {
     if (!title) return;
-    rangesToClear.push(`${qTitle(title)}!A1:H5000`);
-    dataToWrite.push({
-      range: `${qTitle(title)}!A1`,
-      values: [
-        ['NO', 'TANGGAL', 'KODE NOTA', 'KATEGORI', 'KETERANGAN', 'PENERIMA', 'NOMINAL', 'CATATAN'],
-        ...items.map((e) => [
-          e.no,
-          formatDateID(e.tanggal),
-          e.kodeNota,
-          e.kategori,
-          e.keterangan,
-          e.penerima,
-          e.nominal,
-          e.catatan,
-        ]),
-      ],
-    });
+    if (target === 'CASH') {
+      rangesToClear.push(`${qTitle(title)}!A1:H5000`);
+      dataToWrite.push({
+        range: `${qTitle(title)}!A1`,
+        values: [
+          ['NO', 'TANGGAL', 'KODE NOTA', 'TIPE', 'KETERANGAN', 'SUMBER', 'NOMINAL', 'CATATAN'],
+          ...items.map((e) => [
+            e.no,
+            formatDateID(e.tanggal),
+            e.kodeNota,
+            e.tipe === 'TAMBAH_SALDO' ? 'TAMBAH SALDO' : 'KELUAR',
+            e.keterangan,
+            e.penerima,
+            e.nominal,
+            e.catatan,
+          ]),
+        ],
+      });
+    } else {
+      rangesToClear.push(`${qTitle(title)}!A1:I5000`);
+      dataToWrite.push({
+        range: `${qTitle(title)}!A1`,
+        values: [
+          [
+            'NO',
+            'TANGGAL',
+            'KODE NOTA',
+            'KATEGORI',
+            'KETERANGAN',
+            'BANYAKNYA',
+            'HARGA SATUAN',
+            'NOMINAL',
+            'CATATAN',
+          ],
+          ...items.map((e) => [
+            e.no,
+            formatDateID(e.tanggal),
+            e.kodeNota,
+            String(e.kategori || '').toUpperCase().includes('TRAN') ? 'TRANSFER' : 'CASH',
+            e.keterangan,
+            e.banyaknya ?? (e.penerima && e.penerima !== '-' ? e.penerima : '-'),
+            e.hargaSatuan && e.hargaSatuan > 0 ? e.hargaSatuan : '',
+            e.nominal,
+            e.catatan,
+          ]),
+        ],
+      });
+    }
     summary.push(`${title}: ${items.length} baris`);
   };
 
-  pushExpense(mapping.cash, state.pengeluaranCash);
-  pushExpense(mapping.bekasi, state.pengeluaranBekasi);
+  pushExpense(mapping.cash, state.pengeluaranCash, 'CASH');
+  pushExpense(mapping.bekasi, state.pengeluaranBekasi, 'BEKASI');
 
   if (dataToWrite.length === 0) {
     throw new Error('Tidak ditemukan tab spreadsheet yang cocok untuk disinkronkan.');

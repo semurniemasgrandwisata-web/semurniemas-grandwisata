@@ -21,8 +21,12 @@ import {
 } from '../types/ledger';
 import {
   computeAsumsiMasak,
+  computeBekasiSummary,
+  computeCashBalanceSummary,
   computeStockSummary,
   filterByDateAndQuery,
+  isCashTopUp,
+  normalizeBekasiCategory,
 } from '../utils/calculations';
 import {
   buildCSVContent,
@@ -136,18 +140,29 @@ export function RekapanPembelianView({
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const paged = filtered.slice((f.page - 1) * PAGE_SIZE, f.page * PAGE_SIZE);
 
-  const totals = useMemo(
-    () => ({
+  const totals = useMemo(() => {
+    const lmRows = filtered.filter((r) =>
+      String(r.kategori || '').toUpperCase().includes('LOGAM MULIA')
+    );
+    const nominal = filtered.reduce((s, r) => s + r.nominal, 0);
+    const cash = filtered.reduce((s, r) => s + r.pembayaranCash, 0);
+    const transferAdmin = filtered.reduce((s, r) => s + r.pembayaranTransferAdmin, 0);
+    return {
       beratKotor: filtered.reduce((s, r) => s + r.beratKotor, 0),
       beratBersih: filtered.reduce((s, r) => s + r.beratBersih, 0),
       selisihBatu: filtered.reduce((s, r) => s + r.selisihBatu, 0),
-      nominal: filtered.reduce((s, r) => s + r.nominal, 0),
-      cash: filtered.reduce((s, r) => s + r.pembayaranCash, 0),
-      transferAdmin: filtered.reduce((s, r) => s + r.pembayaranTransferAdmin, 0),
+      nominal,
+      cash,
+      cashCount: filtered.filter((r) => r.pembayaranCash > 0).length,
+      transferAdmin,
+      transferCount: filtered.filter((r) => r.pembayaranTransferAdmin > 0).length,
+      biayaAdmin: Math.max(0, cash + transferAdmin - nominal),
       jualOP: filtered.reduce((s, r) => s + r.nominalJualOP, 0),
-    }),
-    [filtered]
-  );
+      lmCount: lmRows.length,
+      lmBerat: lmRows.reduce((s, r) => s + r.beratBersih, 0),
+      lmNominal: lmRows.reduce((s, r) => s + r.nominal, 0),
+    };
+  }, [filtered]);
 
   const exportCSV = () => {
     const csv = buildCSVContent(
@@ -206,35 +221,78 @@ export function RekapanPembelianView({
       />
 
       <ScrollReveal>
-        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-          <div className="rounded-xl border border-[#E6DFD0] bg-white px-4 py-3">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          <div className="rounded-xl border border-[#E6DFD0] bg-white px-4 py-3.5">
             <p className="text-[11px] font-semibold text-[#7D7058]">Total Nominal</p>
-            <p className="font-num mt-0.5 text-[18px] font-semibold text-[#1A1610]">
+            <p className="font-num mt-0.5 text-[20px] font-semibold text-[#1A1610]">
               {formatRupiah(totals.nominal)}
             </p>
+            <p className="font-num mt-0.5 text-[11px] text-[#7D7058]">
+              {filtered.length} transaksi pembelian
+            </p>
           </div>
-          <div className="rounded-xl border border-[#E6DFD0] bg-white px-4 py-3">
-            <p className="text-[11px] font-semibold text-[#7D7058]">Berat Bersih / Kotor</p>
-            <p className="font-num mt-0.5 text-[17px] font-semibold text-[#1A1610]">
+
+          <div className="rounded-xl border border-[#E6DFD0] bg-white px-4 py-3.5">
+            <p className="text-[11px] font-semibold text-[#7D7058]">Pembayaran Cash</p>
+            <p className="font-num mt-0.5 text-[20px] font-semibold text-[#9F710F]">
+              {formatRupiah(totals.cash)}
+            </p>
+            <p className="font-num mt-0.5 text-[11px] text-[#7D7058]">
+              {totals.cashCount} transaksi tunai
+            </p>
+          </div>
+
+          <div className="rounded-xl border border-[#E6DFD0] bg-white px-4 py-3.5">
+            <p className="text-[11px] font-semibold text-[#7D7058]">Transfer + Admin</p>
+            <p className="font-num mt-0.5 text-[20px] font-semibold text-[#1D4ED8]">
+              {formatRupiah(totals.transferAdmin)}
+            </p>
+            <p className="font-num mt-0.5 text-[11px] text-[#7D7058]">
+              {totals.transferCount} transaksi
+              {totals.biayaAdmin > 0 ? ` · Admin ${formatRupiah(totals.biayaAdmin)}` : ''}
+            </p>
+          </div>
+
+          <div className="rounded-xl border border-[#E6DFD0] bg-white px-4 py-3.5">
+            <p className="text-[11px] font-semibold text-[#7D7058]">Berat Bersih / Berat Kotor</p>
+            <p className="font-num mt-0.5 text-[19px] font-semibold text-[#1A1610]">
               {formatGram(totals.beratBersih)}{' '}
-              <span className="text-[12px] font-normal text-[#7D7058]">
+              <span className="text-[13px] font-normal text-[#7D7058]">
                 / {formatGram(totals.beratKotor)}
               </span>
             </p>
-          </div>
-          <div className="rounded-xl border border-[#E6DFD0] bg-white px-4 py-3">
-            <p className="text-[11px] font-semibold text-[#7D7058]">Transfer + Admin</p>
-            <p className="font-num mt-0.5 text-[18px] font-semibold text-[#1A1610]">
-              {formatRupiah(totals.transferAdmin)}
+            <p className="font-num mt-0.5 text-[11px] text-[#7D7058]">
+              Rata-rata{' '}
+              {formatRupiah(
+                totals.beratBersih > 0 ? Math.round(totals.nominal / totals.beratBersih) : 0
+              )}
+              /g
             </p>
           </div>
-          <div className="rounded-xl border border-[#E6DFD0] bg-white px-4 py-3">
-            <p className="text-[11px] font-semibold text-[#7D7058]">Selisih Batu · Cash</p>
-            <p className="font-num mt-0.5 text-[17px] font-semibold text-[#1A1610]">
-              {formatGram(totals.selisihBatu)}{' '}
-              <span className="text-[12px] font-normal text-[#9F710F]">
-                · {formatRupiah(totals.cash)}
-              </span>
+
+          <div className="rounded-xl border border-[#E6DFD0] bg-white px-4 py-3.5">
+            <p className="text-[11px] font-semibold text-[#7D7058]">Selisih Batu</p>
+            <p
+              className={`font-num mt-0.5 text-[20px] font-semibold ${
+                totals.selisihBatu > 0 ? 'text-[#B91C1C]' : 'text-[#1A1610]'
+              }`}
+            >
+              {formatGram(totals.selisihBatu)}
+            </p>
+            <p className="font-num mt-0.5 text-[11px] text-[#7D7058]">
+              {totals.beratKotor > 0
+                ? `${((totals.selisihBatu / totals.beratKotor) * 100).toFixed(2).replace('.', ',')}% dari berat kotor`
+                : '0,00% dari berat kotor'}
+            </p>
+          </div>
+
+          <div className="rounded-xl border border-[#E6DFD0] bg-white px-4 py-3.5">
+            <p className="text-[11px] font-semibold text-[#7D7058]">Logam Mulia</p>
+            <p className="font-num mt-0.5 text-[20px] font-semibold text-[#16794B]">
+              {formatRupiah(totals.lmNominal)}
+            </p>
+            <p className="font-num mt-0.5 text-[11px] text-[#7D7058]">
+              {formatGram(totals.lmBerat)} · {totals.lmCount} item
             </p>
           </div>
         </div>
@@ -367,11 +425,27 @@ export function RekapanPembelianView({
                         <div className="inline-flex items-center gap-1">
                           <button
                             type="button"
+                            onClick={() =>
+                              onOpenModal({
+                                type: 'nota_pembelian',
+                                notaTarget: { kode: p.kode, tanggal: p.tanggal },
+                              })
+                            }
+                            aria-label={`Lihat nota pembelian ${p.kode}`}
+                            title="Lihat nota pembelian"
+                            className="rounded p-1 text-[#7F590C] hover:bg-[#FDF4DE] hover:text-[#16120B]"
+                          >
+                            <Receipt className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
                             onClick={() => onOpenModal({ type: 'edit_rekapan', itemId: p.id })}
                             aria-label={`Edit pembelian ${p.kode}`}
-                            className="rounded p-1 text-[#6B5F49] hover:bg-[#EFE8DA] hover:text-[#1A1610]"
+                            title="Edit baris ini"
+                            className="inline-flex items-center gap-1 rounded-md border border-[#DED6C5] bg-[#FAF7F0] px-2 py-1 text-[11px] font-semibold text-[#3C3325] hover:border-[#C99B34] hover:bg-[#FCF6E6] hover:text-[#1A1610]"
                           >
-                            <Pencil className="h-3.5 w-3.5" />
+                            <Pencil className="h-3 w-3" />
+                            Edit
                           </button>
                           <button
                             type="button"
@@ -440,10 +514,12 @@ export function AsumsiMasakView({
   purchases,
   config,
   onChangeConfig,
+  onOpenModal,
 }: {
   purchases: GoldPurchase[];
   config: AsumsiConfig;
   onChangeConfig: (next: AsumsiConfig) => void;
+  onOpenModal?: (req: ModalRequest) => void;
 }) {
   const f = useSheetFilter();
 
@@ -739,6 +815,7 @@ export function AsumsiMasakView({
                     <th className="px-2.5 py-2.5 text-right">BIAYA</th>
                     <th className="px-2.5 py-2.5 text-right">EST. JUAL</th>
                     <th className="px-2.5 py-2.5 text-right">EST. LABA</th>
+                    {onOpenModal && <th className="px-2.5 py-2.5 text-right">AKSI</th>}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#F2ECE0]">
@@ -784,6 +861,22 @@ export function AsumsiMasakView({
                         {row.estimasiLaba >= 0 ? '+' : ''}
                         {formatRupiah(row.estimasiLaba)}
                       </td>
+                      {onOpenModal && (
+                        <td className="whitespace-nowrap px-2.5 py-2 text-right">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onOpenModal({ type: 'edit_rekapan', itemId: row.purchaseId })
+                            }
+                            aria-label={`Edit data pembelian ${row.kode}`}
+                            title="Edit data sumber di 1. Rekapan Pembelian"
+                            className="inline-flex items-center gap-1 rounded-md border border-[#DED6C5] bg-[#FAF7F0] px-2 py-1 text-[11px] font-semibold text-[#3C3325] hover:border-[#C99B34] hover:bg-[#FCF6E6] hover:text-[#1A1610]"
+                          >
+                            <Pencil className="h-3 w-3" />
+                            Edit
+                          </button>
+                        </td>
+                      )}
                     </tr>
                   ))}
                 </tbody>
@@ -1045,22 +1138,26 @@ export function CatatanMasakView({
                     </td>
                     <td className="px-3 py-2.5">{c.pembeli || '-'}</td>
                     <td className="whitespace-nowrap px-3 py-2.5 text-right">
-                      <button
-                        type="button"
-                        onClick={() => onOpenModal({ type: 'edit_catatan', itemId: c.id })}
-                        aria-label={`Edit catatan masak ${c.kodeMasak}`}
-                        className="rounded p-1 text-[#6B5F49] hover:bg-[#EFE8DA]"
-                      >
-                        <Pencil className="h-3.5 w-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onDeleteEntry(c.id)}
-                        aria-label={`Hapus catatan masak ${c.kodeMasak}`}
-                        className="rounded p-1 text-[#A0947D] hover:bg-red-50 hover:text-[#B91C1C]"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
+                      <div className="inline-flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => onOpenModal({ type: 'edit_catatan', itemId: c.id })}
+                          aria-label={`Edit catatan masak ${c.kodeMasak}`}
+                          title="Edit baris ini"
+                          className="inline-flex items-center gap-1 rounded-md border border-[#DED6C5] bg-[#FAF7F0] px-2 py-1 text-[11px] font-semibold text-[#3C3325] hover:border-[#C99B34] hover:bg-[#FCF6E6] hover:text-[#1A1610]"
+                        >
+                          <Pencil className="h-3 w-3" />
+                          Edit
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onDeleteEntry(c.id)}
+                          aria-label={`Hapus catatan masak ${c.kodeMasak}`}
+                          className="rounded p-1 text-[#A0947D] hover:bg-red-50 hover:text-[#B91C1C]"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -1112,7 +1209,7 @@ export function StockView({
       f.applied,
       (s) => s.tanggalBeli,
       (s) =>
-        `${formatDateID(s.tanggalBeli)} ${s.tanggalBeli} ${s.tanggalJual ? `${formatDateID(s.tanggalJual)} ${s.tanggalJual}` : ''} ${s.kode} ${s.brand} ${s.tahunSeri} ${s.kadar} ${s.supplier} ${s.namaPembeli || ''} ${s.metodeBayarJual || ''} ${s.nomorNotaJual || ''} ${s.status} ${s.nominalBeli} ${s.nominalJual || ''}`
+        `${formatDateID(s.tanggalBeli)} ${s.tanggalBeli} ${s.tanggalJual ? `${formatDateID(s.tanggalJual)} ${s.tanggalJual}` : ''} ${s.kode} ${s.brand} ${s.tahunSeri} ${s.kadar} ${s.supplier} ${s.namaPembeli || ''} ${s.metodeBayarJual || ''} ${s.nomorNotaJual || ''} ${s.status} ${s.nominalBeli} ${s.hargaJualPerGram || ''} ${s.nominalJual || ''}`
     );
     const byStatus =
       statusFilter === 'ALL' ? base : base.filter((s) => s.status === statusFilter);
@@ -1229,41 +1326,69 @@ export function StockView({
         placeholder="Cari tanggal, kode, no. nota, brand, supplier, pembeli, metode bayar..."
       />
 
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <div className="rounded-xl border border-[#E6DFD0] bg-white px-4 py-3.5">
-          <p className="text-[11px] font-semibold text-[#7D7058]">Stok Tersedia</p>
-          <p className="font-num mt-0.5 text-[20px] font-semibold text-[#1A1610]">
-            {formatGram(summary.tersediaGram, 2)}
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
+        <div className="rounded-xl border border-[#2C2314] bg-[#16120B] px-4 py-3.5 text-[#FCF6E6]">
+          <p className="text-[11px] font-semibold text-[#D8C59B]">
+            Modal Semua Pembelian {kind === 'LM' ? 'LM' : 'Silver'}
           </p>
-          <p className="font-num text-[11px] text-[#7D7058]">{summary.tersediaPcs} item aktif</p>
+          <p className="font-num mt-0.5 text-[21px] font-semibold text-white">
+            {formatRupiah(summary.totalModalPembelian)}
+          </p>
+          <p className="font-num text-[11px] text-[#BFB397]">
+            {summary.totalPcs} item · {formatGram(summary.totalGram, 2)} (aktif + terjual)
+          </p>
         </div>
         <div className="rounded-xl border border-[#E6DFD0] bg-white px-4 py-3.5">
-          <p className="text-[11px] font-semibold text-[#7D7058]">Modal Aktif</p>
-          <p className="font-num mt-0.5 text-[20px] font-semibold text-[#1A1610]">
-            {formatRupiah(summary.modalAktif)}
+          <p className="text-[11px] font-semibold text-[#7D7058]">
+            Total Penjualan {kind === 'LM' ? 'LM' : 'Silver'}
           </p>
-          <p className="text-[11px] text-[#7D7058]">Nilai perolehan tersedia</p>
-        </div>
-        <div className="rounded-xl border border-[#E6DFD0] bg-white px-4 py-3.5">
-          <p className="text-[11px] font-semibold text-[#7D7058]">Total Terjual</p>
-          <p className="font-num mt-0.5 text-[20px] font-semibold text-[#1A1610]">
-            {formatGram(summary.terjualGram, 2)}
+          <p className="font-num mt-0.5 text-[21px] font-semibold text-[#1D4ED8]">
+            {formatRupiah(summary.omzetTerjual)}
           </p>
           <p className="font-num text-[11px] text-[#7D7058]">
-            {summary.terjualPcs} item · {formatRupiah(summary.omzetTerjual)}
+            {summary.terjualPcs} item terjual · {formatGram(summary.terjualGram, 2)}
           </p>
         </div>
         <div className="rounded-xl border border-[#E6DFD0] bg-white px-4 py-3.5">
-          <p className="text-[11px] font-semibold text-[#7D7058]">Realisasi Laba Jual</p>
+          <p className="text-[11px] font-semibold text-[#7D7058]">
+            Laba Jual {kind === 'LM' ? 'LM' : 'Silver'}
+          </p>
           <p
-            className={`font-num mt-0.5 text-[20px] font-semibold ${
+            className={`font-num mt-0.5 text-[21px] font-semibold ${
               summary.realisasiLaba >= 0 ? 'text-[#16794B]' : 'text-[#B91C1C]'
             }`}
           >
             {summary.realisasiLaba >= 0 ? '+' : ''}
             {formatRupiah(summary.realisasiLaba)}
           </p>
-          <p className="text-[11px] text-[#7D7058]">Selisih jual terhadap modal</p>
+          <p className="font-num text-[11px] text-[#7D7058]">
+            {summary.modalTerjual > 0
+              ? `Margin ${formatPercent((summary.realisasiLaba / summary.modalTerjual) * 100, 1)} dari modal terjual`
+              : 'Selisih jual terhadap modal terjual'}
+          </p>
+        </div>
+        <div className="rounded-xl border border-[#E6DFD0] bg-white px-4 py-3.5">
+          <p className="text-[11px] font-semibold text-[#7D7058]">Stok Tersedia</p>
+          <p className="font-num mt-0.5 text-[19px] font-semibold text-[#1A1610]">
+            {formatGram(summary.tersediaGram, 2)}
+          </p>
+          <p className="font-num text-[11px] text-[#7D7058]">{summary.tersediaPcs} item aktif</p>
+        </div>
+        <div className="rounded-xl border border-[#E6DFD0] bg-white px-4 py-3.5">
+          <p className="text-[11px] font-semibold text-[#7D7058]">Modal Aktif (Tersedia)</p>
+          <p className="font-num mt-0.5 text-[19px] font-semibold text-[#1A1610]">
+            {formatRupiah(summary.modalAktif)}
+          </p>
+          <p className="text-[11px] text-[#7D7058]">Nilai perolehan belum terjual</p>
+        </div>
+        <div className="rounded-xl border border-[#E6DFD0] bg-white px-4 py-3.5">
+          <p className="text-[11px] font-semibold text-[#7D7058]">Modal Terjual (HPP)</p>
+          <p className="font-num mt-0.5 text-[19px] font-semibold text-[#5C513D]">
+            {formatRupiah(summary.modalTerjual)}
+          </p>
+          <p className="font-num text-[11px] text-[#7D7058]">
+            {summary.terjualPcs} dari {summary.totalPcs} item telah terjual
+          </p>
         </div>
       </div>
 
@@ -1470,9 +1595,11 @@ export function StockView({
                             type="button"
                             onClick={() => onOpenModal({ type: editType, itemId: item.id })}
                             aria-label={`Edit ${item.kode}`}
-                            className="rounded p-1 text-[#6B5F49] hover:bg-[#EFE8DA]"
+                            title="Edit data & status item ini"
+                            className="inline-flex items-center gap-1 rounded-md border border-[#DED6C5] bg-[#FAF7F0] px-2 py-1 text-[11px] font-semibold text-[#3C3325] hover:border-[#C99B34] hover:bg-[#FCF6E6] hover:text-[#1A1610]"
                           >
-                            <Pencil className="h-3.5 w-3.5" />
+                            <Pencil className="h-3 w-3" />
+                            Edit
                           </button>
                           <button
                             type="button"
@@ -1521,9 +1648,10 @@ export function ExpenseView({
   onImportCSV?: (file: File) => void;
 }) {
   const f = useSheetFilter();
-  const title = target === 'CASH' ? 'PENGELUARAN CASH' : 'PENGELUARAN BEKASI';
-  const addType = target === 'CASH' ? 'add_cash' : 'add_bekasi';
-  const editType = target === 'CASH' ? 'edit_cash' : 'edit_bekasi';
+  const isCash = target === 'CASH';
+  const title = isCash ? 'PENGELUARAN CASH' : 'PENGELUARAN BEKASI';
+  const addType = isCash ? 'add_cash' : 'add_bekasi';
+  const editType = isCash ? 'edit_cash' : 'edit_bekasi';
 
   const filtered = useMemo(
     () =>
@@ -1532,50 +1660,93 @@ export function ExpenseView({
         f.applied,
         (e) => e.tanggal,
         (e) =>
-          `${formatDateID(e.tanggal)} ${e.tanggal} ${e.kodeNota} ${e.kategori} ${e.keterangan} ${e.penerima} ${e.catatan} ${e.nominal}`
+          isCash
+            ? `${formatDateID(e.tanggal)} ${e.tanggal} ${e.kodeNota} ${
+                isCashTopUp(e) ? 'TAMBAH SALDO' : 'KELUAR PENGELUARAN'
+              } ${e.keterangan} ${e.penerima} ${e.catatan} ${e.nominal}`
+            : `${formatDateID(e.tanggal)} ${e.tanggal} ${e.kodeNota} ${normalizeBekasiCategory(
+                e.kategori
+              )} ${e.keterangan} ${e.banyaknya || e.penerima} ${e.hargaSatuan ?? ''} ${e.catatan} ${e.nominal}`
       ).sort((a, b) => b.tanggal.localeCompare(a.tanggal) || b.no - a.no),
-    [entries, f.applied]
+    [entries, f.applied, isCash]
   );
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const paged = filtered.slice((f.page - 1) * PAGE_SIZE, f.page * PAGE_SIZE);
-  const totalNominal = filtered.reduce((s, e) => s + e.nominal, 0);
+  const cashSum = useMemo(() => computeCashBalanceSummary(entries), [entries]);
+  const bekasiSum = useMemo(() => computeBekasiSummary(filtered), [filtered]);
 
   const exportCSV = () => {
-    const csv = buildCSVContent(
-      ['NO', 'TANGGAL', 'KODE NOTA', 'KATEGORI', 'KETERANGAN', 'PENERIMA', 'NOMINAL', 'CATATAN'],
-      filtered.map((e) => [
-        e.no,
-        formatDateID(e.tanggal),
-        e.kodeNota,
-        e.kategori,
-        e.keterangan,
-        e.penerima,
-        e.nominal,
-        e.catatan,
-      ])
-    );
-    downloadTextFile(`${target === 'CASH' ? 'pengeluaran-cash' : 'pengeluaran-bekasi'}-semurni.csv`, csv);
+    const csvRows = [...filtered].sort((a, b) => a.no - b.no || a.tanggal.localeCompare(b.tanggal));
+    const csv = isCash
+      ? buildCSVContent(
+          ['NO', 'TANGGAL', 'KODE NOTA', 'TIPE', 'KETERANGAN', 'SUMBER', 'NOMINAL', 'CATATAN'],
+          csvRows.map((e) => [
+            e.no,
+            formatDateID(e.tanggal),
+            e.kodeNota,
+            isCashTopUp(e) ? 'TAMBAH SALDO' : 'KELUAR',
+            e.keterangan,
+            e.penerima,
+            e.nominal,
+            e.catatan,
+          ])
+        )
+      : buildCSVContent(
+          [
+            'NO',
+            'TANGGAL',
+            'KODE NOTA',
+            'KATEGORI',
+            'KETERANGAN',
+            'BANYAKNYA',
+            'HARGA SATUAN',
+            'NOMINAL',
+            'CATATAN',
+          ],
+          csvRows.map((e) => [
+            e.no,
+            formatDateID(e.tanggal),
+            e.kodeNota,
+            normalizeBekasiCategory(e.kategori),
+            e.keterangan,
+            e.banyaknya || (e.penerima && e.penerima !== '-' ? e.penerima : '-'),
+            e.hargaSatuan && e.hargaSatuan > 0 ? e.hargaSatuan : 0,
+            e.nominal,
+            e.catatan,
+          ])
+        );
+    downloadTextFile(`${isCash ? 'pengeluaran-cash' : 'pengeluaran-bekasi'}-semurni.csv`, csv);
   };
 
   const downloadTemplate = () => {
-    const csv = buildCSVContent(
-      ['NO', 'TANGGAL', 'KODE NOTA', 'KATEGORI', 'KETERANGAN', 'PENERIMA', 'NOMINAL', 'CATATAN'],
-      [
-        [
-          1,
-          '26/12/2026',
-          target === 'CASH' ? 'CSH-01' : 'BKS-01',
-          'Operasional',
-          'Contoh biaya operasional',
-          'Nama Penerima',
-          '150000',
-          '',
-        ],
-      ]
-    );
+    const csv = isCash
+      ? buildCSVContent(
+          ['NO', 'TANGGAL', 'KODE NOTA', 'TIPE', 'KETERANGAN', 'SUMBER', 'NOMINAL', 'CATATAN'],
+          [
+            [1, '26/12/2026', 'SLD-01', 'TAMBAH SALDO', 'Modal awal kas toko', 'Owner', '5000000', ''],
+            [2, '26/12/2026', 'CSH-01', 'KELUAR', 'Contoh pengeluaran cash', '-', '150000', ''],
+          ]
+        )
+      : buildCSVContent(
+          [
+            'NO',
+            'TANGGAL',
+            'KODE NOTA',
+            'KATEGORI',
+            'KETERANGAN',
+            'BANYAKNYA',
+            'HARGA SATUAN',
+            'NOMINAL',
+            'CATATAN',
+          ],
+          [
+            [1, '26/12/2026', 'BKS-01', 'CASH', 'Air galon', '2 galon', '25000', '50000', ''],
+            [2, '26/12/2026', 'BKS-02', 'TRANSFER', 'Listrik toko', '1 bulan', '300000', '300000', ''],
+          ]
+        );
     downloadTextFile(
-      `template-${target === 'CASH' ? 'pengeluaran-cash' : 'pengeluaran-bekasi'}.csv`,
+      `template-${isCash ? 'pengeluaran-cash' : 'pengeluaran-bekasi'}.csv`,
       csv
     );
   };
@@ -1589,23 +1760,84 @@ export function ExpenseView({
         onReset={f.reset}
         onExportCSV={exportCSV}
         onImportCSV={onImportCSV}
-        placeholder="Cari tanggal, no. nota, kategori, keterangan, penerima..."
+        placeholder={
+          isCash
+            ? 'Cari tanggal, no. nota, tipe (saldo/keluar), keterangan, catatan...'
+            : 'Cari tanggal, no. nota, CASH / TRANSFER, keterangan, banyaknya, harga satuan...'
+        }
       />
 
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <div className="rounded-xl border border-[#E6DFD0] bg-white px-4 py-3.5">
-          <p className="text-[11px] font-semibold text-[#7D7058]">Total {title}</p>
-          <p className="font-num mt-0.5 text-[22px] font-semibold text-[#B91C1C]">
-            {formatRupiah(totalNominal)}
-          </p>
+      {isCash ? (
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          <div className="rounded-xl border border-[#E6DFD0] bg-white px-4 py-3.5">
+            <p className="text-[11px] font-semibold text-[#7D7058]">Sisa Saldo Cash</p>
+            <p
+              className={`font-num mt-0.5 text-[22px] font-semibold ${
+                cashSum.sisaSaldo >= 0 ? 'text-[#16794B]' : 'text-[#B91C1C]'
+              }`}
+            >
+              {formatRupiah(cashSum.sisaSaldo)}
+            </p>
+            <p className="mt-0.5 text-[10.5px] text-[#7D7058]">Total Saldo − Saldo Keluar</p>
+          </div>
+          <div className="rounded-xl border border-[#E6DFD0] bg-white px-4 py-3.5">
+            <p className="text-[11px] font-semibold text-[#7D7058]">Total Saldo Masuk</p>
+            <p className="font-num mt-0.5 text-[22px] font-semibold text-[#16794B]">
+              {formatRupiah(cashSum.totalTambahSaldo)}
+            </p>
+            <p className="font-num mt-0.5 text-[10.5px] text-[#7D7058]">
+              {cashSum.countTambahSaldo} transaksi masuk
+            </p>
+          </div>
+          <div className="rounded-xl border border-[#E6DFD0] bg-white px-4 py-3.5">
+            <p className="text-[11px] font-semibold text-[#7D7058]">Total Saldo Keluar</p>
+            <p className="font-num mt-0.5 text-[22px] font-semibold text-[#B91C1C]">
+              {formatRupiah(cashSum.totalPengeluaran)}
+            </p>
+            <p className="font-num mt-0.5 text-[10.5px] text-[#7D7058]">
+              {cashSum.countPengeluaran} transaksi keluar
+            </p>
+          </div>
+          <div className="rounded-xl border border-[#E6DFD0] bg-white px-4 py-3.5">
+            <p className="text-[11px] font-semibold text-[#7D7058]">Jumlah Transaksi</p>
+            <p className="font-num mt-0.5 text-[22px] font-semibold text-[#1A1610]">
+              {filtered.length} baris
+            </p>
+            {filtered.length !== entries.length && (
+              <p className="font-num mt-0.5 text-[10.5px] text-[#7D7058]">
+                dari total {entries.length} baris
+              </p>
+            )}
+          </div>
         </div>
-        <div className="rounded-xl border border-[#E6DFD0] bg-white px-4 py-3.5">
-          <p className="text-[11px] font-semibold text-[#7D7058]">Jumlah Transaksi</p>
-          <p className="font-num mt-0.5 text-[22px] font-semibold text-[#1A1610]">
-            {filtered.length} baris
-          </p>
+      ) : (
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          <div className="rounded-xl border border-[#E6DFD0] bg-white px-4 py-3.5">
+            <p className="text-[11px] font-semibold text-[#7D7058]">Total Pengeluaran Bekasi</p>
+            <p className="font-num mt-0.5 text-[22px] font-semibold text-[#B91C1C]">
+              {formatRupiah(bekasiSum.totalPengeluaran)}
+            </p>
+          </div>
+          <div className="rounded-xl border border-[#E6DFD0] bg-white px-4 py-3.5">
+            <p className="text-[11px] font-semibold text-[#7D7058]">Total CASH</p>
+            <p className="font-num mt-0.5 text-[22px] font-semibold text-[#9F710F]">
+              {formatRupiah(bekasiSum.totalCash)}
+            </p>
+          </div>
+          <div className="rounded-xl border border-[#E6DFD0] bg-white px-4 py-3.5">
+            <p className="text-[11px] font-semibold text-[#7D7058]">Total TRANSFER</p>
+            <p className="font-num mt-0.5 text-[22px] font-semibold text-[#1D4ED8]">
+              {formatRupiah(bekasiSum.totalTransfer)}
+            </p>
+          </div>
+          <div className="rounded-xl border border-[#E6DFD0] bg-white px-4 py-3.5">
+            <p className="text-[11px] font-semibold text-[#7D7058]">Jumlah Transaksi</p>
+            <p className="font-num mt-0.5 text-[22px] font-semibold text-[#1A1610]">
+              {filtered.length} baris
+            </p>
+          </div>
         </div>
-      </div>
+      )}
 
       <section className="overflow-hidden rounded-xl border border-[#E6DFD0] bg-white">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#EFE8DA] px-5 py-3.5">
@@ -1619,6 +1851,15 @@ export function ExpenseView({
               <FileDown className="h-3.5 w-3.5" />
               Template CSV
             </button>
+            {isCash && (
+              <MagneticButton
+                onClick={() => onOpenModal({ type: 'add_cash_saldo' })}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#16794B] px-3 py-1.5 text-[12px] font-bold text-white hover:bg-[#12633D]"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Tambah Saldo
+              </MagneticButton>
+            )}
             <MagneticButton
               onClick={() => onOpenModal({ type: addType })}
               className="inline-flex items-center gap-1.5 rounded-lg bg-[#B88719] px-3 py-1.5 text-[12px] font-bold text-white hover:bg-[#9F710F]"
@@ -1635,67 +1876,126 @@ export function ExpenseView({
               Belum ada catatan {title.toLowerCase()}.
             </p>
             <p className="mt-1 text-[12.5px] text-[#7D7058]">
-              Klik tombol + di sidebar kiri atau tombol di bawah untuk menambah pengeluaran baru.
+              {isCash
+                ? 'Klik + Tambah Saldo untuk mencatat kas masuk atau + Tambah Pengeluaran untuk mencatat biaya.'
+                : 'Klik tombol + di sidebar kiri atau tombol di bawah untuk menambah pengeluaran baru (CASH / TRANSFER).'}
             </p>
-            <MagneticButton
-              onClick={() => onOpenModal({ type: addType })}
-              className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-[#B88719] px-4 py-2 text-[12.5px] font-bold text-white hover:bg-[#9F710F]"
-            >
-              <Plus className="h-4 w-4" />
-              Tambah Pengeluaran Pertama
-            </MagneticButton>
+            <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+              {isCash && (
+                <MagneticButton
+                  onClick={() => onOpenModal({ type: 'add_cash_saldo' })}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#16794B] px-4 py-2 text-[12.5px] font-bold text-white hover:bg-[#12633D]"
+                >
+                  <Plus className="h-4 w-4" />
+                  Tambah Saldo
+                </MagneticButton>
+              )}
+              <MagneticButton
+                onClick={() => onOpenModal({ type: addType })}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#B88719] px-4 py-2 text-[12.5px] font-bold text-white hover:bg-[#9F710F]"
+              >
+                <Plus className="h-4 w-4" />
+                Tambah Pengeluaran Pertama
+              </MagneticButton>
+            </div>
           </div>
         ) : (
           <div className="table-scroll overflow-x-auto">
-            <table className="w-full min-w-[820px] text-[12px]">
+            <table className={`w-full ${isCash ? 'min-w-[820px]' : 'min-w-[940px]'} text-[12px]`}>
               <thead>
                 <tr className="border-b border-[#E6DFD0] bg-[#FAF7F0] text-left text-[11px] font-bold text-[#5C513D]">
                   <th className="px-3 py-2.5">NO</th>
                   <th className="px-3 py-2.5">TANGGAL</th>
                   <th className="px-3 py-2.5">KODE NOTA</th>
-                  <th className="px-3 py-2.5">KATEGORI</th>
+                  <th className="px-3 py-2.5">{isCash ? 'TIPE' : 'KATEGORI'}</th>
                   <th className="px-3 py-2.5">KETERANGAN</th>
-                  <th className="px-3 py-2.5">PENERIMA</th>
+                  <th className="px-3 py-2.5">{isCash ? 'SUMBER' : 'BANYAKNYA'}</th>
+                  {!isCash && <th className="px-3 py-2.5 text-right">HARGA SATUAN</th>}
                   <th className="px-3 py-2.5 text-right">NOMINAL</th>
                   <th className="px-3 py-2.5 text-right">AKSI</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#F2ECE0]">
-                {paged.map((e) => (
-                  <tr key={e.id} className="hover:bg-[#FCF9F2]">
-                    <td className="font-num px-3 py-2.5">{e.no}</td>
-                    <td className="font-num whitespace-nowrap px-3 py-2.5">
-                      {formatDateID(e.tanggal)}
-                    </td>
-                    <td className="font-num whitespace-nowrap px-3 py-2.5 font-semibold">
-                      {e.kodeNota || '-'}
-                    </td>
-                    <td className="whitespace-nowrap px-3 py-2.5 font-medium">{e.kategori}</td>
-                    <td className="px-3 py-2.5">{e.keterangan}</td>
-                    <td className="whitespace-nowrap px-3 py-2.5">{e.penerima || '-'}</td>
-                    <td className="font-num whitespace-nowrap px-3 py-2.5 text-right font-semibold text-[#B91C1C]">
-                      {formatRupiah(e.nominal)}
-                    </td>
-                    <td className="whitespace-nowrap px-3 py-2.5 text-right">
-                      <button
-                        type="button"
-                        onClick={() => onOpenModal({ type: editType, itemId: e.id })}
-                        aria-label={`Edit pengeluaran ${e.keterangan}`}
-                        className="rounded p-1 text-[#6B5F49] hover:bg-[#EFE8DA]"
+                {paged.map((e) => {
+                  const topUp = isCash && isCashTopUp(e);
+                  const bekasiKat = normalizeBekasiCategory(e.kategori);
+                  const bekasiBanyaknya =
+                    e.banyaknya || (e.penerima && e.penerima !== '-' ? e.penerima : '-');
+                  return (
+                    <tr key={e.id} className="hover:bg-[#FCF9F2]">
+                      <td className="font-num px-3 py-2.5">{e.no}</td>
+                      <td className="font-num whitespace-nowrap px-3 py-2.5">
+                        {formatDateID(e.tanggal)}
+                      </td>
+                      <td className="font-num whitespace-nowrap px-3 py-2.5 font-semibold">
+                        {e.kodeNota || '-'}
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-2.5">
+                        {isCash ? (
+                          <span
+                            className={`inline-flex rounded-md px-2 py-0.5 text-[10.5px] font-bold ${
+                              topUp
+                                ? 'bg-[#ECFDF3] text-[#16794B]'
+                                : 'bg-[#FEF2F2] text-[#B91C1C]'
+                            }`}
+                          >
+                            {topUp ? '+ SALDO' : 'KELUAR'}
+                          </span>
+                        ) : (
+                          <span
+                            className={`inline-flex rounded-md px-2 py-0.5 text-[10.5px] font-bold ${
+                              bekasiKat === 'TRANSFER'
+                                ? 'bg-[#EFF6FF] text-[#1D4ED8]'
+                                : 'bg-[#FDF4DE] text-[#9F710F]'
+                            }`}
+                          >
+                            {bekasiKat}
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-3 py-2.5">{e.keterangan}</td>
+                      <td className="whitespace-nowrap px-3 py-2.5">
+                        {isCash ? e.penerima || '-' : bekasiBanyaknya}
+                      </td>
+                      {!isCash && (
+                        <td className="font-num whitespace-nowrap px-3 py-2.5 text-right text-[#5C513D]">
+                          {typeof e.hargaSatuan === 'number' && e.hargaSatuan > 0
+                            ? formatRupiah(e.hargaSatuan)
+                            : '-'}
+                        </td>
+                      )}
+                      <td
+                        className={`font-num whitespace-nowrap px-3 py-2.5 text-right font-semibold ${
+                          topUp ? 'text-[#16794B]' : 'text-[#B91C1C]'
+                        }`}
                       >
-                        <Pencil className="h-3.5 w-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onDeleteEntry(e.id)}
-                        aria-label={`Hapus pengeluaran ${e.keterangan}`}
-                        className="rounded p-1 text-[#A0947D] hover:bg-red-50 hover:text-[#B91C1C]"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    </td>
-                  </tr>
-                ))}
+                        {topUp ? `+${formatRupiah(e.nominal)}` : formatRupiah(e.nominal)}
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-2.5 text-right">
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => onOpenModal({ type: editType, itemId: e.id })}
+                            aria-label={`Edit ${e.keterangan}`}
+                            title="Edit baris ini"
+                            className="inline-flex items-center gap-1 rounded-md border border-[#DED6C5] bg-[#FAF7F0] px-2 py-1 text-[11px] font-semibold text-[#3C3325] hover:border-[#C99B34] hover:bg-[#FCF6E6] hover:text-[#1A1610]"
+                          >
+                            <Pencil className="h-3 w-3" />
+                            Edit
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onDeleteEntry(e.id)}
+                            aria-label={`Hapus ${e.keterangan}`}
+                            className="rounded p-1 text-[#A0947D] hover:bg-red-50 hover:text-[#B91C1C]"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

@@ -1,0 +1,68 @@
+{
+  "name": "semurni-grand-wisata-desktop",
+  "productName": "Semurni Grand Wisata",
+  "version": "1.0.0",
+  "description": "Aplikasi Desktop Windows — Semurni Grand Wisata Ledger & Dashboard",
+  "author": "Semurni Grand Wisata",
+  "private": true,
+  "main": "electron/main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "build:win": "electron-builder --win --x64",
+    "build:win:portable": "electron-builder --win portable --x64",
+    "build:win:installer": "electron-builder --win nsis --x64"
+  },
+  "build": {
+    "appId": "com.semurni.grandwisata.ledger",
+    "productName": "Semurni Grand Wisata",
+    "copyright": "Copyright © Semurni Grand Wisata",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "electron/**/*",
+      "assets/**/*",
+      "config.json",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "assets",
+        "to": "assets"
+      }
+    ],
+    "win": {
+      "icon": "assets/icon.ico",
+      "artifactName": "${productName}-${version}-${arch}.${ext}",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": ["x64"]
+        },
+        {
+          "target": "portable",
+          "arch": ["x64"]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Semurni Grand Wisata",
+      "installerIcon": "assets/icon.ico",
+      "uninstallerIcon": "assets/icon.ico",
+      "installerHeaderIcon": "assets/icon.ico",
+      "artifactName": "Semurni-Grand-Wisata-Setup-${version}.exe"
+    },
+    "portable": {
+      "artifactName": "Semurni-Grand-Wisata-Portable-${version}.exe"
+    }
+  },
+  "devDependencies": {
+    "electron": "^35.2.1",
+    "electron-builder": "^26.0.12"
+  }
+}

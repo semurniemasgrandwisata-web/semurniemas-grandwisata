@@ -1,6 +1,6 @@
 /**
  * Complete ready-to-deploy Google Apps Script bundle for Semurni Grand Wisata:
- * - Code.gs (backend connected to all 7 spreadsheet tabs + metodeBayar & nomorNota)
+ * - Code.gs (backend connected to all 7 spreadsheet tabs + Cash Tambah Saldo & Bekasi CASH/TRANSFER)
  * - Index.html (self-contained web app UI calling google.script.run)
  */
 
@@ -88,7 +88,7 @@ function addRekapanPembelian(payload) {
       supplier: payload.namaRekening || 'Tunai',
     });
   }
-  return { ok: true, no: nextNo };
+  return { ok: true, no: nextNo, kode: payload.kode, tanggal: payload.tanggal };
 }
 
 function addCatatanMasak(payload) {
@@ -178,18 +178,36 @@ function sellStockItem(kind, rowNo, hargaJualPerGram, namaPembeli, metodeBayar, 
   throw new Error('Item stok NO ' + rowNo + ' tidak ditemukan.');
 }
 
+/**
+ * Sheet 6 (CASH): tanpa KATEGORI, menggunakan TIPE ('TAMBAH SALDO' atau 'KELUAR').
+ * Sheet 7 (BEKASI): KATEGORI hanya 'CASH' atau 'TRANSFER'.
+ */
 function addPengeluaran(target, payload) {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const sheetName = target === 'BEKASI' ? SHEETS.BEKASI : SHEETS.CASH;
-  const sheet = getOrCreateSheet_(ss, sheetName, [
-    'NO', 'TANGGAL', 'KODE NOTA', 'KATEGORI', 'KETERANGAN', 'PENERIMA', 'NOMINAL', 'CATATAN'
+  if (target === 'CASH') {
+    const sheet = getOrCreateSheet_(ss, SHEETS.CASH, [
+      'NO', 'TANGGAL', 'KODE NOTA', 'TIPE', 'KETERANGAN', 'SUMBER', 'NOMINAL', 'CATATAN'
+    ]);
+    const nextNo = getNextRowNumber_(sheet);
+    const tipeRaw = String(payload.tipe || 'KELUAR').toUpperCase();
+    const tipe = tipeRaw.indexOf('SALDO') !== -1 ? 'TAMBAH SALDO' : 'KELUAR';
+    sheet.appendRow([
+      nextNo, payload.tanggal, payload.kodeNota || '-', tipe,
+      payload.keterangan || '', payload.penerima || '-', Number(payload.nominal || 0), payload.catatan || ''
+    ]);
+    return { ok: true, no: nextNo, tipe: tipe };
+  }
+
+  const sheet = getOrCreateSheet_(ss, SHEETS.BEKASI, [
+    'NO', 'TANGGAL', 'KODE NOTA', 'KATEGORI', 'KETERANGAN', 'BANYAKNYA', 'HARGA SATUAN', 'NOMINAL', 'CATATAN'
   ]);
   const nextNo = getNextRowNumber_(sheet);
+  const kat = String(payload.kategori || 'CASH').toUpperCase().indexOf('TRAN') !== -1 ? 'TRANSFER' : 'CASH';
   sheet.appendRow([
-    nextNo, payload.tanggal, payload.kodeNota || '-', payload.kategori || 'Operasional',
-    payload.keterangan || '', payload.penerima || '-', Number(payload.nominal || 0), payload.catatan || ''
+    nextNo, payload.tanggal, payload.kodeNota || '-', kat,
+    payload.keterangan || '', payload.banyaknya || '-', Number(payload.hargaSatuan || 0), Number(payload.nominal || 0), payload.catatan || ''
   ]);
-  return { ok: true, no: nextNo };
+  return { ok: true, no: nextNo, kategori: kat };
 }
 
 function getOrCreateSheet_(ss, name, headers) {
@@ -223,7 +241,7 @@ function readSheetObjects_(ss, name) {
   const headers = values[0].map(String);
   const rows = [];
   for (let r = 1; r < values.length; r++) {
-    if (!values[r][1] && !values[r][2]) continue;
+    if (!values[r][1] && !values[r][2] && !values[r][4]) continue;
     const obj = {};
     for (let c = 0; c < headers.length; c++) {
       const val = values[r][c];
@@ -236,14 +254,18 @@ function readSheetObjects_(ss, name) {
   return rows;
 }
 
+/**
+ * Asumsi Masak mengecualikan item LOGAM MULIA (hanya simulasi perhiasan/emas lebur).
+ */
 function computeAsumsiMasak_(rekapan, harga24k, biayaPerGram, susutPersen) {
-  return rekapan.map(function (row) {
+  return rekapan.filter(function (row) {
+    return String(row['KATEGORI'] || '').toUpperCase().indexOf('LOGAM MULIA') === -1;
+  }).map(function (row) {
     const kadarStr = String(row['KADAR'] || '');
     const purity = kadarStr.indexOf('99,99') !== -1 ? 99.99 : Math.min(100, (parseFloat(kadarStr) || 0) / 24 * 100);
     const beratBersih = Number(String(row['BERAT BERSIH'] || 0).replace(',', '.')) || 0;
-    const isLM = String(row['KATEGORI'] || '').toUpperCase().indexOf('LOGAM MULIA') !== -1;
-    const gram24k = beratBersih * (purity / 100) * (isLM ? 1 : (1 - susutPersen / 100));
-    const biaya = isLM ? 0 : beratBersih * biayaPerGram;
+    const gram24k = beratBersih * (purity / 100) * (1 - susutPersen / 100);
+    const biaya = beratBersih * biayaPerGram;
     const modal = Number(row['NOMINAL'] || 0);
     const estimasiJual = gram24k * harga24k;
     return {
@@ -270,10 +292,10 @@ export const GOOGLE_APPS_SCRIPT_INDEX_HTML = `<!doctype html>
   <title>Semurni Grand Wisata — Ledger & Dashboard</title>
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <style>
-    :root { --obs:#16120b; --obs2:#261e12; --gold:#b88719; --gold-soft:#fcf6e6; --ivory:#f8f5ee; --line:#e6dfd0; --green:#16794b; --red:#b91c1c; }
+    :root { --obs:#16120b; --obs2:#261e12; --gold:#b88719; --gold-soft:#fcf6e6; --ivory:#f8f5ee; --line:#e6dfd0; --green:#16794b; --red:#b91c1c; --blue:#1d4ed8; }
     * { box-sizing:border-box; margin:0; padding:0; }
     body { font-family: system-ui, -apple-system, sans-serif; background:var(--ivory); color:#1a1610; display:flex; min-height:100vh; }
-    aside { width:268px; background:var(--obs); color:#f5efe0; display:flex; flex-direction:column; padding:18px 12px; gap:6px; position:sticky; top:0; height:100vh; overflow-y:auto; }
+    aside { width:276px; background:var(--obs); color:#f5efe0; display:flex; flex-direction:column; padding:18px 12px; gap:6px; position:sticky; top:0; height:100vh; overflow-y:auto; }
     .brand { padding:6px 10px 16px; border-bottom:1px solid rgba(243,217,153,.15); margin-bottom:8px; }
     .brand h1 { font-size:14px; font-weight:800; color:#f4d078; letter-spacing:.04em; }
     .brand p { font-size:11px; color:#bfb397; margin-top:4px; }
@@ -281,7 +303,7 @@ export const GOOGLE_APPS_SCRIPT_INDEX_HTML = `<!doctype html>
     .nav-row:hover { background:var(--obs2); }
     .nav-row.active { background:#2c2314; box-shadow:inset 0 0 0 1px rgba(201,155,52,.45); color:#fff; }
     .btn-plus { background:var(--gold); color:#fff; border:none; border-radius:6px; width:22px; height:22px; font-weight:800; cursor:pointer; }
-    .btn-beli { background:var(--green); color:#fff; border:none; border-radius:6px; padding:4px 7px; font-size:10.5px; font-weight:700; cursor:pointer; }
+    .btn-beli, .btn-saldo { background:var(--green); color:#fff; border:none; border-radius:6px; padding:4px 7px; font-size:10.5px; font-weight:700; cursor:pointer; }
     .btn-jual { background:var(--gold); color:#fff; border:none; border-radius:6px; padding:4px 7px; font-size:10.5px; font-weight:700; cursor:pointer; }
     main { flex:1; min-width:0; display:flex; flex-direction:column; }
     header { position:sticky; top:0; z-index:20; background:rgba(255,255,255,.95); backdrop-filter:blur(6px); border-bottom:1px solid var(--line); padding:14px 22px; display:flex; justify-content:space-between; align-items:center; }
@@ -289,12 +311,15 @@ export const GOOGLE_APPS_SCRIPT_INDEX_HTML = `<!doctype html>
     header span { font-size:11.5px; color:#7d7058; font-variant-numeric:tabular-nums; }
     .content { padding:20px 22px; max-width:1360px; width:100%; display:flex; flex-direction:column; gap:16px; }
     .bento { display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:14px; }
-    .card { background:#fff; border:1px solid var(--line); border-radius:14px; padding:16px; }
+    .bento-3 { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; }
+    .card { background:#fff; border:1px solid var(--line); border-radius:14px; padding:15px; }
     .card.dark { background:var(--obs); color:#fcf6e6; border-color:#2c2314; }
-    .card small { font-size:11.5px; color:#7d7058; font-weight:600; display:block; }
+    .card small { font-size:11px; color:#7d7058; font-weight:600; display:block; }
     .card.dark small { color:#d8c59b; }
-    .card strong { font-size:22px; font-variant-numeric:tabular-nums; display:block; margin-top:6px; }
-    .period-bar { display:flex; gap:8px; flex-wrap:wrap; align-items:center; background:#fff; border:1px solid var(--line); border-radius:12px; padding:10px 14px; }
+    .card strong { font-size:20px; font-variant-numeric:tabular-nums; display:block; margin-top:4px; }
+    .card .sub { font-size:11px; color:#7d7058; margin-top:3px; display:block; }
+    .toolbar { display:flex; gap:8px; flex-wrap:wrap; align-items:center; background:#fff; border:1px solid var(--line); border-radius:12px; padding:10px 14px; }
+    .toolbar input { flex:1; min-width:220px; height:36px; border:1px solid #ded6c5; border-radius:8px; padding:0 12px; font-size:13px; background:#fdfbf7; }
     .period-btn { border:1px solid var(--line); background:#faf7f0; color:#3c3325; border-radius:7px; padding:5px 11px; font-size:12px; font-weight:600; cursor:pointer; }
     .period-btn.active { background:var(--obs); color:#f4d078; border-color:var(--obs); }
     .table-wrap { overflow-x:auto; background:#fff; border:1px solid var(--line); border-radius:14px; }
@@ -302,6 +327,11 @@ export const GOOGLE_APPS_SCRIPT_INDEX_HTML = `<!doctype html>
     th { background:#faf7f0; text-align:left; padding:10px; font-size:11px; color:#5c513d; border-bottom:1px solid var(--line); }
     td { padding:9px 10px; border-bottom:1px solid #f2ece0; font-variant-numeric:tabular-nums; }
     tr:hover td { background:#fcf9f2; }
+    .badge { display:inline-block; padding:2px 7px; border-radius:5px; font-size:10.5px; font-weight:700; }
+    .badge.green { background:#ecfdf3; color:var(--green); }
+    .badge.red { background:#fef2f2; color:var(--red); }
+    .badge.gold { background:#fdf4de; color:#9f710f; }
+    .badge.blue { background:#eff6ff; color:var(--blue); }
     .modal-bg { position:fixed; inset:0; background:rgba(22,18,11,.6); display:none; align-items:center; justify-content:center; padding:16px; z-index:50; }
     .modal-bg.open { display:flex; }
     .modal { background:#fff; border-radius:16px; max-width:560px; width:100%; max-height:90vh; overflow-y:auto; padding:20px; border:1px solid var(--line); }
@@ -310,11 +340,16 @@ export const GOOGLE_APPS_SCRIPT_INDEX_HTML = `<!doctype html>
     .field input, .field select { width:100%; height:36px; border:1px solid #ded6c5; border-radius:8px; padding:0 10px; font-size:13px; background:#fdfbf7; }
     .stock-pick { border:1px solid var(--line); border-radius:10px; padding:10px; margin-bottom:6px; cursor:pointer; display:flex; justify-content:space-between; }
     .stock-pick.selected { border-color:var(--gold); background:var(--gold-soft); }
+    .nota-box { border:1px solid #ded6c5; background:#fdfbf7; border-radius:12px; padding:16px; }
+    .nota-total { display:flex; justify-content:space-between; align-items:center; background:var(--obs); color:#fcf6e6; padding:10px 14px; border-radius:8px; margin-top:12px; font-weight:800; }
     .actions { display:flex; justify-content:flex-end; gap:8px; margin-top:14px; }
     .btn { height:36px; padding:0 14px; border-radius:8px; font-weight:700; font-size:12.5px; cursor:pointer; border:1px solid #ded6c5; background:#f5f1e8; }
     .btn.primary { background:var(--gold); color:#fff; border:none; }
     .btn.green { background:var(--green); color:#fff; border:none; }
-    @media (max-width:860px) { body { flex-direction:column; } aside { width:100%; height:auto; position:static; } }
+    .btn.dark { background:var(--obs); color:#f4d078; border:none; }
+    .toggle-row { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:12px; }
+    @media (max-width:960px) { .bento-3 { grid-template-columns:repeat(2,1fr); } }
+    @media (max-width:860px) { body { flex-direction:column; } aside { width:100%; height:auto; position:static; } .bento-3 { grid-template-columns:1fr; } }
     @media print { aside, header, .no-print { display:none !important; } body { background:#fff; } }
   </style>
 </head>
@@ -331,7 +366,7 @@ export const GOOGLE_APPS_SCRIPT_INDEX_HTML = `<!doctype html>
     <div class="nav-row" data-view="catatan" onclick="go('catatan')"><span>3. Catatan Masak</span><button class="btn-plus" onclick="event.stopPropagation();openForm('catatan')">+</button></div>
     <div class="nav-row" data-view="lm" onclick="go('lm')"><span>4. Stock LM</span><span><button class="btn-beli" onclick="event.stopPropagation();openBuy('LM')">+Beli</button> <button class="btn-jual" onclick="event.stopPropagation();openSell('LM')">+Jual</button></span></div>
     <div class="nav-row" data-view="silver" onclick="go('silver')"><span>5. Stock Silver King</span><span><button class="btn-beli" onclick="event.stopPropagation();openBuy('SILVER')">+Beli</button> <button class="btn-jual" onclick="event.stopPropagation();openSell('SILVER')">+Jual</button></span></div>
-    <div class="nav-row" data-view="cash" onclick="go('cash')"><span>6. Pengeluaran Cash</span><button class="btn-plus" onclick="event.stopPropagation();openForm('CASH')">+</button></div>
+    <div class="nav-row" data-view="cash" onclick="go('cash')"><span>6. Pengeluaran Cash</span><span><button class="btn-saldo" onclick="event.stopPropagation();openCash('TAMBAH SALDO')">+Saldo</button> <button class="btn-plus" onclick="event.stopPropagation();openCash('KELUAR')">+</button></span></div>
     <div class="nav-row" data-view="bekasi" onclick="go('bekasi')"><span>7. Pengeluaran Bekasi</span><button class="btn-plus" onclick="event.stopPropagation();openForm('BEKASI')">+</button></div>
   </aside>
   <main>
@@ -348,10 +383,14 @@ export const GOOGLE_APPS_SCRIPT_INDEX_HTML = `<!doctype html>
 
 <script>
   let DB = { rekapan:[], asumsiMasak:[], catatanMasak:[], stockLM:[], stockSilver:[], pengeluaranCash:[], pengeluaranBekasi:[] };
-  let VIEW = 'dashboard', PERIOD = 'ALL';
+  let VIEW = 'dashboard', PERIOD = 'ALL', QUERY = '';
 
   function rp(v){ return 'Rp ' + Math.round(Number(v)||0).toLocaleString('id-ID'); }
+  function gr(v){ return (Number(v)||0).toLocaleString('id-ID',{minimumFractionDigits:3,maximumFractionDigits:3}) + ' g'; }
   function num(v){ return Number(String(v||0).replace(/[^0-9.-]/g,'')) || 0; }
+  function isTopUp(r){ return String(r['TIPE'] || r['KATEGORI'] || '').toUpperCase().indexOf('SALDO') !== -1; }
+  function bekKat(r){ return String(r['KATEGORI'] || '').toUpperCase().indexOf('TRAN') !== -1 ? 'TRANSFER' : 'CASH'; }
+
   function refresh(){
     google.script.run.withSuccessHandler(function(data){
       DB = data;
@@ -360,7 +399,7 @@ export const GOOGLE_APPS_SCRIPT_INDEX_HTML = `<!doctype html>
     }).getAllLedgerData();
   }
   function go(v){
-    VIEW = v;
+    VIEW = v; QUERY = '';
     document.querySelectorAll('.nav-row').forEach(el => el.classList.toggle('active', el.dataset.view === v));
     render();
   }
@@ -378,11 +417,22 @@ export const GOOGLE_APPS_SCRIPT_INDEX_HTML = `<!doctype html>
       return true;
     });
   }
+  function filterGlobal(rows){
+    const q = QUERY.trim().toLowerCase();
+    if (!q) return rows;
+    return rows.filter(r => Object.values(r).join(' ').toLowerCase().indexOf(q) !== -1);
+  }
+  function searchBar(ph){
+    return '<div class="toolbar"><input placeholder="'+ph+'" value="'+QUERY.replace(/"/g,'&quot;')+'" oninput="QUERY=this.value;renderRowsOnly()">' +
+      '<button class="btn" onclick="QUERY=\\'\\';render()">Reset</button></div>';
+  }
+  function renderRowsOnly(){ render(); }
+
   function render(){
     const el = document.getElementById('app-content');
     const titles = {
       dashboard:'Dashboard Keseluruhan', laporan:'Laporan Laba Rugi & Arus Kas',
-      rekapan:'1. Rekapan Pembelian', asumsi:'2. Asumsi Masak', catatan:'3. Catatan Masak',
+      rekapan:'1. Rekapan Pembelian', asumsi:'2. Asumsi Masak (Non-LM)', catatan:'3. Catatan Masak',
       lm:'4. Stock LM', silver:'5. Stock Silver King', cash:'6. Pengeluaran Cash', bekasi:'7. Pengeluaran Bekasi'
     };
     document.getElementById('page-title').textContent = titles[VIEW] || VIEW;
@@ -393,21 +443,24 @@ export const GOOGLE_APPS_SCRIPT_INDEX_HTML = `<!doctype html>
       const totBersih = rek.reduce((s,r)=>s+(parseFloat(String(r['BERAT BERSIH']||0).replace(',','.'))||0),0);
       const lmAvail = DB.stockLM.filter(r=>r['STATUS']!=='TERJUAL');
       const skAvail = DB.stockSilver.filter(r=>r['STATUS']!=='TERJUAL');
-      const totCash = filterPeriod(DB.pengeluaranCash,'TANGGAL').reduce((s,r)=>s+num(r['NOMINAL']),0);
+      const cashRows = filterPeriod(DB.pengeluaranCash,'TANGGAL');
+      const cashIn = cashRows.filter(isTopUp).reduce((s,r)=>s+num(r['NOMINAL']),0);
+      const cashOut = cashRows.filter(r=>!isTopUp(r)).reduce((s,r)=>s+num(r['NOMINAL']),0);
       const totBek = filterPeriod(DB.pengeluaranBekasi,'TANGGAL').reduce((s,r)=>s+num(r['NOMINAL']),0);
       el.innerHTML =
-        '<div class="period-bar">' +
+        '<div class="toolbar">' +
         ['ALL:Semua','TODAY:Hari Ini','WEEK:7 Hari','MONTH:Bulan Ini'].map(p=>{
           const [k,l]=p.split(':');
           return '<button class="period-btn '+(PERIOD===k?'active':'')+'" onclick="PERIOD=\\''+k+'\\';render()">'+l+'</button>';
         }).join('') +
         '</div>' +
         '<div class="bento">' +
-          '<div class="card dark"><small>Total Pembelian Emas</small><strong>'+rp(totBeli)+'</strong><small style="margin-top:6px">'+rek.length+' transaksi</small></div>' +
-          '<div class="card"><small>Total Berat Bersih</small><strong>'+totBersih.toFixed(3)+' g</strong></div>' +
+          '<div class="card dark"><small>Total Pembelian Emas</small><strong>'+rp(totBeli)+'</strong><span class="sub" style="color:#d8c59b">'+rek.length+' transaksi</span></div>' +
+          '<div class="card"><small>Total Berat Bersih</small><strong>'+gr(totBersih)+'</strong></div>' +
           '<div class="card"><small>Stock LM Tersedia</small><strong>'+lmAvail.length+' keping</strong></div>' +
           '<div class="card"><small>Stock Silver King</small><strong>'+skAvail.length+' batang</strong></div>' +
-          '<div class="card"><small>Pengeluaran Cash + Bekasi</small><strong style="color:var(--red)">'+rp(totCash+totBek)+'</strong></div>' +
+          '<div class="card"><small>Pengeluaran Cash + Bekasi</small><strong style="color:var(--red)">'+rp(cashOut+totBek)+'</strong><span class="sub">Cash '+rp(cashOut)+' · Bekasi '+rp(totBek)+'</span></div>' +
+          '<div class="card"><small>Sisa Saldo Cash</small><strong style="color:'+(cashIn-cashOut>=0?'var(--green)':'var(--red)')+'">'+rp(cashIn-cashOut)+'</strong><span class="sub">Saldo +'+rp(cashIn)+'</span></div>' +
         '</div>';
       return;
     }
@@ -419,26 +472,85 @@ export const GOOGLE_APPS_SCRIPT_INDEX_HTML = `<!doctype html>
       const labaLM = DB.stockLM.filter(r=>r['STATUS']==='TERJUAL').reduce((s,r)=>s+num(r['LABA']),0);
       const labaSK = DB.stockSilver.filter(r=>r['STATUS']==='TERJUAL').reduce((s,r)=>s+num(r['LABA']),0);
       const labaM = DB.catatanMasak.reduce((s,r)=>s+num(r['LABA BERSIH']),0);
-      const ops = DB.pengeluaranCash.reduce((s,r)=>s+num(r['NOMINAL']),0) + DB.pengeluaranBekasi.reduce((s,r)=>s+num(r['NOMINAL']),0);
+      const cashOut = DB.pengeluaranCash.filter(r=>!isTopUp(r)).reduce((s,r)=>s+num(r['NOMINAL']),0);
+      const bekOut = DB.pengeluaranBekasi.reduce((s,r)=>s+num(r['NOMINAL']),0);
+      const ops = cashOut + bekOut;
       el.innerHTML = '<div class="bento">' +
         '<div class="card dark"><small>Total Pendapatan Realisasi</small><strong>'+rp(omzetLM+omzetSK+omzetM)+'</strong></div>' +
-        '<div class="card"><small>Total Pengeluaran Operasional</small><strong style="color:var(--red)">'+rp(ops)+'</strong></div>' +
+        '<div class="card"><small>Total Pengeluaran Operasional</small><strong style="color:var(--red)">'+rp(ops)+'</strong><span class="sub">Cash '+rp(cashOut)+' · Bekasi '+rp(bekOut)+'</span></div>' +
         '<div class="card"><small>Laba Bersih Realisasi</small><strong style="color:var(--green)">'+rp(labaLM+labaSK+labaM-ops)+'</strong></div>' +
       '</div><button class="btn primary no-print" style="align-self:flex-start" onclick="window.print()">Cetak Laporan</button>';
       return;
     }
 
-    const mapData = {
-      rekapan: DB.rekapan, asumsi: DB.asumsiMasak, catatan: DB.catatanMasak,
-      lm: DB.stockLM, silver: DB.stockSilver, cash: DB.pengeluaranCash, bekasi: DB.pengeluaranBekasi
-    };
-    const rows = mapData[VIEW] || [];
+    if (VIEW === 'rekapan') {
+      const rows = filterGlobal(DB.rekapan);
+      const totNom = rows.reduce((s,r)=>s+num(r['NOMINAL']),0);
+      const totCash = rows.reduce((s,r)=>s+num(r['NOMINAL PEMBAYAYAN CASH']),0);
+      const totTf = rows.reduce((s,r)=>s+num(r['NOMINAL PEMBAYAYARAN TRANSFER +ADMIN']),0);
+      const totKotor = rows.reduce((s,r)=>s+(parseFloat(String(r['BERAT KOTOR']||0).replace(',','.'))||0),0);
+      const totBersih = rows.reduce((s,r)=>s+(parseFloat(String(r['BERAT BERSIH']||0).replace(',','.'))||0),0);
+      const totBatu = rows.reduce((s,r)=>s+(parseFloat(String(r['SELISIH BATU']||0).replace(',','.'))||0),0);
+      const lmRows = rows.filter(r=>String(r['KATEGORI']||'').toUpperCase().indexOf('LOGAM MULIA')!==-1);
+      const lmNom = lmRows.reduce((s,r)=>s+num(r['NOMINAL']),0);
+      const lmBerat = lmRows.reduce((s,r)=>s+(parseFloat(String(r['BERAT BERSIH']||0).replace(',','.'))||0),0);
+      el.innerHTML = searchBar('Cari tanggal, no. nota, kategori, kadar, bank, nama/no. rekening...') +
+        '<div class="bento-3">' +
+          '<div class="card"><small>Total Nominal</small><strong>'+rp(totNom)+'</strong><span class="sub">'+rows.length+' transaksi</span></div>' +
+          '<div class="card"><small>Pembayaran Cash</small><strong style="color:#9f710f">'+rp(totCash)+'</strong></div>' +
+          '<div class="card"><small>Transfer + Admin</small><strong style="color:var(--blue)">'+rp(totTf)+'</strong></div>' +
+          '<div class="card"><small>Berat Bersih / Berat Kotor</small><strong>'+gr(totBersih)+' / '+gr(totKotor)+'</strong></div>' +
+          '<div class="card"><small>Selisih Batu</small><strong style="color:var(--red)">'+gr(totBatu)+'</strong></div>' +
+          '<div class="card"><small>Logam Mulia</small><strong style="color:var(--green)">'+rp(lmNom)+'</strong><span class="sub">'+gr(lmBerat)+' · '+lmRows.length+' item</span></div>' +
+        '</div>' +
+        '<div class="table-wrap"><table><thead><tr><th>NO</th><th>TANGGAL</th><th>KODE</th><th>KADAR</th><th>BERSIH</th><th>KATEGORI</th><th>NOMINAL</th><th>REKENING</th><th>NOTA</th></tr></thead><tbody>' +
+        rows.map(r=>'<tr><td>'+r['NO']+'</td><td>'+r['TANGGAL']+'</td><td><b>'+r['KODE']+'</b></td><td>'+r['KADAR']+'</td><td>'+r['BERAT BERSIH']+'</td><td>'+r['KATEGORI']+'</td><td>'+rp(r['NOMINAL'])+'</td><td>'+(r['NAMA REKENING']||'-')+'</td><td><button class="btn" style="height:26px;padding:0 8px;font-size:11px" onclick="showNotaPembelian(\\''+r['KODE']+'\\',\\''+r['TANGGAL']+'\\')">Nota</button></td></tr>').join('') +
+        '</tbody></table></div>';
+      return;
+    }
+
+    if (VIEW === 'cash') {
+      const rows = filterGlobal(DB.pengeluaranCash);
+      const totIn = rows.filter(isTopUp).reduce((s,r)=>s+num(r['NOMINAL']),0);
+      const totOut = rows.filter(r=>!isTopUp(r)).reduce((s,r)=>s+num(r['NOMINAL']),0);
+      el.innerHTML = searchBar('Cari tanggal, no. nota, tipe (saldo/keluar), keterangan, catatan...') +
+        '<div class="bento">' +
+          '<div class="card"><small>Sisa Saldo Cash</small><strong style="color:'+(totIn-totOut>=0?'var(--green)':'var(--red)')+'">'+rp(totIn-totOut)+'</strong></div>' +
+          '<div class="card"><small>Total Tambah Saldo</small><strong style="color:var(--green)">'+rp(totIn)+'</strong></div>' +
+          '<div class="card"><small>Total Pengeluaran Cash</small><strong style="color:var(--red)">'+rp(totOut)+'</strong></div>' +
+          '<div class="card"><small>Jumlah Transaksi</small><strong>'+rows.length+' baris</strong></div>' +
+        '</div>' +
+        '<div class="table-wrap"><table><thead><tr><th>NO</th><th>TANGGAL</th><th>KODE NOTA</th><th>TIPE</th><th>KETERANGAN</th><th>SUMBER</th><th>NOMINAL</th></tr></thead><tbody>' +
+        rows.map(r=>{ const s = isTopUp(r); return '<tr><td>'+r['NO']+'</td><td>'+r['TANGGAL']+'</td><td>'+(r['KODE NOTA']||'-')+'</td><td><span class="badge '+(s?'green':'red')+'">'+(s?'+ SALDO':'KELUAR')+'</span></td><td>'+r['KETERANGAN']+'</td><td>'+(r['SUMBER']||r['PENERIMA']||'-')+'</td><td style="font-weight:700;color:'+(s?'var(--green)':'var(--red)')+'">'+(s?'+':'')+rp(r['NOMINAL'])+'</td></tr>'; }).join('') +
+        '</tbody></table></div>';
+      return;
+    }
+
+    if (VIEW === 'bekasi') {
+      const rows = filterGlobal(DB.pengeluaranBekasi);
+      const totCash = rows.filter(r=>bekKat(r)==='CASH').reduce((s,r)=>s+num(r['NOMINAL']),0);
+      const totTf = rows.filter(r=>bekKat(r)==='TRANSFER').reduce((s,r)=>s+num(r['NOMINAL']),0);
+      el.innerHTML = searchBar('Cari tanggal, no. nota, CASH / TRANSFER, keterangan, banyaknya, harga satuan...') +
+        '<div class="bento">' +
+          '<div class="card"><small>Total Pengeluaran Bekasi</small><strong style="color:var(--red)">'+rp(totCash+totTf)+'</strong></div>' +
+          '<div class="card"><small>Total CASH</small><strong style="color:#9f710f">'+rp(totCash)+'</strong></div>' +
+          '<div class="card"><small>Total TRANSFER</small><strong style="color:var(--blue)">'+rp(totTf)+'</strong></div>' +
+          '<div class="card"><small>Jumlah Transaksi</small><strong>'+rows.length+' baris</strong></div>' +
+        '</div>' +
+        '<div class="table-wrap"><table><thead><tr><th>NO</th><th>TANGGAL</th><th>KODE NOTA</th><th>KATEGORI</th><th>KETERANGAN</th><th>BANYAKNYA</th><th>HARGA SATUAN</th><th>NOMINAL</th></tr></thead><tbody>' +
+        rows.map(r=>{ const k = bekKat(r); return '<tr><td>'+r['NO']+'</td><td>'+r['TANGGAL']+'</td><td>'+(r['KODE NOTA']||'-')+'</td><td><span class="badge '+(k==='TRANSFER'?'blue':'gold')+'">'+k+'</span></td><td>'+r['KETERANGAN']+'</td><td>'+(r['BANYAKNYA']||r['PENERIMA']||'-')+'</td><td>'+rp(r['HARGA SATUAN']||0)+'</td><td style="font-weight:700;color:var(--red)">'+rp(r['NOMINAL'])+'</td></tr>'; }).join('') +
+        '</tbody></table></div>';
+      return;
+    }
+
+    const mapData = { asumsi: DB.asumsiMasak, catatan: DB.catatanMasak, lm: DB.stockLM, silver: DB.stockSilver };
+    const rows = filterGlobal(mapData[VIEW] || []);
     if (!rows.length) {
-      el.innerHTML = '<div class="card"><p>Belum ada data pada sheet ini.</p></div>';
+      el.innerHTML = searchBar('Cari global...') + '<div class="card"><p>Belum ada data pada sheet ini.</p></div>';
       return;
     }
     const cols = Object.keys(rows[0]);
-    el.innerHTML = '<div class="table-wrap"><table><thead><tr>' +
+    el.innerHTML = searchBar('Cari global...') + '<div class="table-wrap"><table><thead><tr>' +
       cols.map(c=>'<th>'+c+'</th>').join('') +
       '</tr></thead><tbody>' +
       rows.map(r=>'<tr>'+cols.map(c=>'<td>'+(r[c]??'-')+'</td>').join('')+'</tr>').join('') +
@@ -447,6 +559,56 @@ export const GOOGLE_APPS_SCRIPT_INDEX_HTML = `<!doctype html>
 
   function closeModal(){ document.getElementById('modal-bg').classList.remove('open'); }
   function showModal(html){ document.getElementById('modal-box').innerHTML = html; document.getElementById('modal-bg').classList.add('open'); }
+
+  function showNotaPembelian(kode, tanggal){
+    const items = DB.rekapan.filter(r => String(r['KODE']) === String(kode) && String(r['TANGGAL']) === String(tanggal));
+    if (!items.length) return;
+    const f = items[0];
+    const totNom = items.reduce((s,r)=>s+num(r['NOMINAL']),0);
+    const totCash = items.reduce((s,r)=>s+num(r['NOMINAL PEMBAYAYAN CASH']),0);
+    const totTf = items.reduce((s,r)=>s+num(r['NOMINAL PEMBAYAYARAN TRANSFER +ADMIN']),0);
+    showModal('<h3 style="margin-bottom:10px">Nota Pembelian Emas</h3>' +
+      '<div class="nota-box">' +
+        '<div style="display:flex;justify-content:space-between;border-bottom:1px dashed #c9bfa8;padding-bottom:8px;margin-bottom:8px">' +
+          '<div><strong>SEMURNI GRAND WISATA</strong><br><small style="color:#6b5f49">Ruko Rivertown · '+items.length+' item</small></div>' +
+          '<div style="text-align:right"><span class="badge green">TERCATAT</span><br><small><b>'+kode+'</b> · '+tanggal+'</small></div>' +
+        '</div>' +
+        items.map(it=>'<div style="display:flex;justify-content:space-between;font-size:12px;padding:4px 0;border-bottom:1px solid #efe8da"><span><b>'+it['KATEGORI']+'</b> · '+it['KADAR']+' · '+it['BERAT BERSIH']+'g</span><strong>'+rp(it['NOMINAL'])+'</strong></div>').join('') +
+        '<div style="font-size:12px;margin-top:8px;color:#5c513d">' +
+          'Cash: <b>'+rp(totCash)+'</b> · Transfer+Admin: <b>'+rp(totTf)+'</b><br>' +
+          'Bank: <b>'+(f['BANK']||'-')+'</b> · '+(f['NAMA REKENING']||'-')+' ('+(f['NOMOR REKENING']||'-')+')' +
+        '</div>' +
+        '<div class="nota-total"><span>TOTAL NOMINAL</span><span>'+rp(totNom)+'</span></div>' +
+      '</div>' +
+      '<div class="actions"><button class="btn dark" onclick="closeModal()">Tutup Nota</button></div>');
+  }
+
+  let CASH_TIPE = 'KELUAR';
+  function openCash(tipe){
+    CASH_TIPE = tipe === 'TAMBAH SALDO' ? 'TAMBAH SALDO' : 'KELUAR';
+    const isSaldo = CASH_TIPE === 'TAMBAH SALDO';
+    showModal('<h3 style="margin-bottom:10px">'+(isSaldo?'Tambah Saldo Cash':'Tambah Pengeluaran Cash')+'</h3>' +
+      '<div class="toggle-row">' +
+        '<button class="btn '+(isSaldo?'green':'')+'" onclick="openCash(\\'TAMBAH SALDO\\')">+ Tambah Saldo</button>' +
+        '<button class="btn '+(!isSaldo?'primary':'')+'" onclick="openCash(\\'KELUAR\\')">− Pengeluaran</button>' +
+      '</div>' +
+      '<div class="field"><label>Tanggal</label><input id="e-tgl" type="date" value="'+new Date().toISOString().slice(0,10)+'"></div>' +
+      '<div class="field"><label>Kode Nota</label><input id="e-nota" placeholder="'+(isSaldo?'SLD-01':'CSH-01')+'"></div>' +
+      '<div class="field"><label>Nominal (Rp)</label><input id="e-nom" type="number"></div>' +
+      '<div class="field"><label>Keterangan</label><input id="e-ket" placeholder="'+(isSaldo?'Modal awal / top up kas':'Uraian pengeluaran')+'"></div>' +
+      (isSaldo ? '<div class="field"><label>Sumber / Disetor Oleh</label><input id="e-pen"></div>' : '<input id="e-pen" type="hidden" value="-">') +
+      '<div class="actions"><button class="btn" onclick="closeModal()">Batal</button><button class="btn '+(isSaldo?'green':'primary')+'" onclick="submitCash()">'+(isSaldo?'Simpan Saldo':'Simpan Pengeluaran')+'</button></div>');
+  }
+  function submitCash(){
+    google.script.run.withSuccessHandler(()=>{ closeModal(); refresh(); }).addPengeluaran('CASH',{
+      tanggal: document.getElementById('e-tgl').value,
+      kodeNota: document.getElementById('e-nota').value || '-',
+      tipe: CASH_TIPE,
+      nominal: Number(document.getElementById('e-nom').value),
+      keterangan: document.getElementById('e-ket').value,
+      penerima: document.getElementById('e-pen').value || '-'
+    });
+  }
 
   function openBuy(kind){
     showModal('<h3 style="margin-bottom:12px">+Beli Stock '+(kind==='SILVER'?'Silver King':'LM')+'</h3>' +
@@ -458,14 +620,13 @@ export const GOOGLE_APPS_SCRIPT_INDEX_HTML = `<!doctype html>
       '<div class="actions"><button class="btn" onclick="closeModal()">Batal</button><button class="btn green" onclick="submitBuy(\\''+kind+'\\')">Simpan</button></div>');
   }
   function submitBuy(kind){
-    const p = {
+    google.script.run.withSuccessHandler(()=>{ closeModal(); refresh(); }).addStockBeli(kind, {
       tanggalBeli: document.getElementById('f-tgl').value,
       kode: document.getElementById('f-kode').value,
       brand: document.getElementById('f-brand').value,
       beratGram: Number(document.getElementById('f-berat').value),
       nominalBeli: Number(document.getElementById('f-nom').value),
-    };
-    google.script.run.withSuccessHandler(()=>{ closeModal(); refresh(); }).addStockBeli(kind, p);
+    });
   }
 
   let SELL_NO = null;
@@ -486,31 +647,36 @@ export const GOOGLE_APPS_SCRIPT_INDEX_HTML = `<!doctype html>
     const m = document.getElementById('s-metode').value;
     google.script.run.withSuccessHandler(res=>{
       showModal('<h3>NOTA PEMBELI</h3><p style="font-size:12px;color:#7d7058">Semurni Grand Wisata · '+res.nomorNota+'</p>' +
-        '<hr style="margin:12px 0;border:none;border-top:1px solid #e6dfd0">' +
+        '<div class="nota-box" style="margin-top:10px">' +
         '<p><strong>Pembeli:</strong> '+p+'</p><p><strong>Metode:</strong> '+res.metodeBayar+'</p><p><strong>Berat:</strong> '+res.beratGram+' g</p>' +
-        '<p style="font-size:18px;font-weight:800;margin-top:8px">Total: '+rp(res.nominalJual)+'</p>' +
-        '<div class="actions no-print"><button class="btn" onclick="window.print()">Cetak Nota</button><button class="btn primary" onclick="closeModal();refresh()">Selesai</button></div>');
+        '<div class="nota-total"><span>TOTAL BAYAR</span><span>'+rp(res.nominalJual)+'</span></div></div>' +
+        '<div class="actions"><button class="btn dark" onclick="closeModal();refresh()">Selesai</button></div>');
     }).sellStockItem(kind, SELL_NO, h, p, m);
   }
 
   function openForm(type){
-    if(type==='CASH'||type==='BEKASI'){
-      showModal('<h3>Tambah Pengeluaran '+type+'</h3>' +
+    if(type==='BEKASI'){
+      showModal('<h3 style="margin-bottom:10px">Tambah Pengeluaran Bekasi</h3>' +
         '<div class="field"><label>Tanggal</label><input id="e-tgl" type="date" value="'+new Date().toISOString().slice(0,10)+'"></div>' +
-        '<div class="field"><label>Keterangan</label><input id="e-ket"></div>' +
+        '<div class="field"><label>Kode Nota</label><input id="e-nota" placeholder="BKS-01"></div>' +
+        '<div class="field"><label>Kategori</label><select id="e-kat"><option value="CASH">CASH</option><option value="TRANSFER">TRANSFER</option></select></div>' +
         '<div class="field"><label>Nominal (Rp)</label><input id="e-nom" type="number"></div>' +
-        '<div class="actions"><button class="btn" onclick="closeModal()">Batal</button><button class="btn primary" onclick="google.script.run.withSuccessHandler(()=>{closeModal();refresh();}).addPengeluaran(\\''+type+'\\',{tanggal:document.getElementById(\\'e-tgl\\').value,keterangan:document.getElementById(\\'e-ket\\').value,nominal:Number(document.getElementById(\\'e-nom\\').value)})">Simpan</button></div>');
+        '<div class="field"><label>Keterangan</label><input id="e-ket"></div>' +
+        '<div class="field"><label>Banyaknya</label><input id="e-byk" placeholder="2 pcs"></div>' +
+        '<div class="field"><label>Harga Satuan (Rp)</label><input id="e-hs" type="number"></div>' +
+        '<div class="actions"><button class="btn" onclick="closeModal()">Batal</button><button class="btn primary" onclick="google.script.run.withSuccessHandler(()=>{closeModal();refresh();}).addPengeluaran(\\'BEKASI\\',{tanggal:document.getElementById(\\'e-tgl\\').value,kodeNota:document.getElementById(\\'e-nota\\').value,kategori:document.getElementById(\\'e-kat\\').value,nominal:Number(document.getElementById(\\'e-nom\\').value),keterangan:document.getElementById(\\'e-ket\\').value,banyaknya:document.getElementById(\\'e-byk\\').value,hargaSatuan:Number(document.getElementById(\\'e-hs\\').value)})">Simpan</button></div>');
     } else if(type==='rekapan'){
-      showModal('<h3>Tambah Rekapan Pembelian</h3>' +
+      showModal('<h3 style="margin-bottom:10px">Tambah Rekapan Pembelian</h3>' +
         '<div class="field"><label>Tanggal</label><input id="r-tgl" type="date" value="'+new Date().toISOString().slice(0,10)+'"></div>' +
-        '<div class="field"><label>Kode</label><input id="r-kode"></div>' +
+        '<div class="field"><label>Kode / No. Nota</label><input id="r-kode"></div>' +
         '<div class="field"><label>Kadar</label><input id="r-kadar" value="17"></div>' +
+        '<div class="field"><label>Berat Kotor (g)</label><input id="r-bk" type="number" step="0.001"></div>' +
         '<div class="field"><label>Berat Bersih (g)</label><input id="r-bb" type="number" step="0.001"></div>' +
         '<div class="field"><label>Kategori</label><select id="r-kat"><option>PERHIASAN</option><option>LOGAM MULIA</option><option>TEMBAKAN</option></select></div>' +
         '<div class="field"><label>Nominal (Rp)</label><input id="r-nom" type="number"></div>' +
-        '<div class="actions"><button class="btn" onclick="closeModal()">Batal</button><button class="btn primary" onclick="google.script.run.withSuccessHandler(()=>{closeModal();refresh();}).addRekapanPembelian({tanggal:document.getElementById(\\'r-tgl\\').value,kode:document.getElementById(\\'r-kode\\').value,kadar:document.getElementById(\\'r-kadar\\').value,beratKotor:Number(document.getElementById(\\'r-bb\\').value),beratBersih:Number(document.getElementById(\\'r-bb\\').value),kategori:document.getElementById(\\'r-kat\\').value,nominal:Number(document.getElementById(\\'r-nom\\').value),pembayaranTransferAdmin:Number(document.getElementById(\\'r-nom\\').value)})">Simpan</button></div>');
+        '<div class="actions"><button class="btn" onclick="closeModal()">Batal</button><button class="btn primary" onclick="google.script.run.withSuccessHandler(res=>{closeModal();refresh();setTimeout(()=>showNotaPembelian(res.kode,res.tanggal),600);}).addRekapanPembelian({tanggal:document.getElementById(\\'r-tgl\\').value,kode:document.getElementById(\\'r-kode\\').value,kadar:document.getElementById(\\'r-kadar\\').value,beratKotor:Number(document.getElementById(\\'r-bk\\').value||document.getElementById(\\'r-bb\\').value),beratBersih:Number(document.getElementById(\\'r-bb\\').value),kategori:document.getElementById(\\'r-kat\\').value,nominal:Number(document.getElementById(\\'r-nom\\').value),pembayaranTransferAdmin:Number(document.getElementById(\\'r-nom\\').value)})">Simpan & Nota</button></div>');
     } else {
-      showModal('<h3>Tambah Catatan Masak</h3>' +
+      showModal('<h3 style="margin-bottom:10px">Tambah Catatan Masak</h3>' +
         '<div class="field"><label>Tanggal</label><input id="c-tgl" type="date" value="'+new Date().toISOString().slice(0,10)+'"></div>' +
         '<div class="field"><label>Kode Masak</label><input id="c-kode" value="1"></div>' +
         '<div class="field"><label>Berat Masuk (g)</label><input id="c-in" type="number" step="0.001"></div>' +

@@ -3,20 +3,30 @@ import test from 'node:test';
 import { createInitialLedgerState, SEED_PURCHASES, SEED_STOCK_LM } from '../data/seedData.ts';
 import {
   computeAsumsiMasak,
+  computeBekasiSummary,
+  computeCashBalanceSummary,
   computeDashboardMetrics,
+  computeKasMasukDetails,
   computeMonthlyFinancialReport,
   computeStockSalePreview,
   computeStockSummary,
   extractBankAccountDirectory,
   filterByDateAndQuery,
   generateNotaNumber,
+  normalizeBekasiCategory,
   parseCSVToCatatanMasak,
   parseCSVToExpenses,
   parseCSVToPurchases,
   parseCSVToStockItems,
+  parseExpenseSheetRows,
+  repairCashExpenseEntries,
+  repairShiftedBekasiEntry,
+  repairStockItem,
+  resolveStockStatusAndBuyer,
   sliceLedgerStateByPeriod,
   syncBankAccountAcrossPurchases,
 } from './calculations.ts';
+import { parseStockRows } from '../services/googleSheetsSync.ts';
 import {
   ddmmyyyyToISO,
   parseIndonesianNumber,
@@ -98,6 +108,9 @@ test('computeStockSalePreview and computeStockSummary calculate profit & margin 
   ]);
   assert.equal(summary.tersediaPcs, 1);
   assert.equal(summary.terjualPcs, 1);
+  assert.equal(summary.totalGram, summary.tersediaGram + summary.terjualGram);
+  assert.equal(summary.totalModalPembelian, summary.modalAktif + summary.modalTerjual);
+  assert.equal(summary.totalModalPembelian, SEED_STOCK_LM[0].nominalBeli + SEED_STOCK_LM[1].nominalBeli);
   assert.equal(summary.omzetTerjual, 11500000);
   assert.equal(summary.realisasiLaba, 300000);
 });
@@ -228,3 +241,513 @@ test('extractBankAccountDirectory and syncBankAccountAcrossPurchases synchronize
   assert.equal(synced.updated[1].namaRekening, 'BUDI SANTOSO H.');
   assert.equal(synced.updated[2].namaRekening, 'LAINNYA');
 });
+
+test('Cash Tambah Saldo increases sisaSaldoCash without inflating expense totals', () => {
+  const state = createInitialLedgerState();
+  state.pengeluaranCash = [
+    {
+      id: 'cs-1',
+      no: 1,
+      tanggal: '2026-12-26',
+      kodeNota: 'SLD-01',
+      kategori: 'SALDO',
+      tipe: 'TAMBAH_SALDO',
+      keterangan: 'Modal awal kas',
+      penerima: 'Kas Toko',
+      nominal: 5000000,
+      catatan: '',
+    },
+    {
+      id: 'cs-2',
+      no: 2,
+      tanggal: '2026-12-26',
+      kodeNota: 'CSH-01',
+      kategori: '-',
+      tipe: 'KELUAR',
+      keterangan: 'Beli air galon',
+      penerima: 'Warung',
+      nominal: 350000,
+      catatan: '',
+    },
+  ];
+  state.pengeluaranBekasi = [
+    {
+      id: 'bk-1',
+      no: 1,
+      tanggal: '2026-12-26',
+      kodeNota: 'BKS-01',
+      kategori: 'CASH',
+      keterangan: 'Parkir kurir',
+      penerima: 'Kurir',
+      nominal: 50000,
+      catatan: '',
+    },
+    {
+      id: 'bk-2',
+      no: 2,
+      tanggal: '2026-12-26',
+      kodeNota: 'BKS-02',
+      kategori: 'TRANSFER',
+      keterangan: 'Listrik toko',
+      penerima: 'PLN',
+      nominal: 200000,
+      catatan: '',
+    },
+  ];
+
+  const cashSum = computeCashBalanceSummary(state.pengeluaranCash);
+  assert.equal(cashSum.totalTambahSaldo, 5000000);
+  assert.equal(cashSum.totalPengeluaran, 350000);
+  assert.equal(cashSum.sisaSaldo, 4650000);
+
+  const metrics = computeDashboardMetrics(state);
+  assert.equal(metrics.totalPengeluaranCash, 350000);
+  assert.equal(metrics.totalTambahSaldoCash, 5000000);
+  assert.equal(metrics.sisaSaldoCash, 4650000);
+  assert.equal(metrics.totalPengeluaranBekasi, 250000);
+  assert.equal(metrics.totalPengeluaranOperasional, 600000);
+
+  const report = computeMonthlyFinancialReport(state);
+  assert.equal(report.totals.pengeluaranCash, 350000);
+  assert.equal(report.totals.pengeluaranBekasi, 250000);
+
+  const bekasiSum = computeBekasiSummary(state.pengeluaranBekasi);
+  assert.equal(bekasiSum.totalCash, 50000);
+  assert.equal(bekasiSum.totalTransfer, 200000);
+  assert.equal(bekasiSum.totalPengeluaran, 250000);
+  assert.equal(normalizeBekasiCategory('tranfer'), 'TRANSFER');
+  assert.equal(normalizeBekasiCategory('Transfer BCA'), 'TRANSFER');
+  assert.equal(normalizeBekasiCategory('Operasional'), 'CASH');
+
+  const parsedCash = parseCSVToExpenses(
+    'NO,TANGGAL,KODE NOTA,TIPE,KETERANGAN,PENERIMA,NOMINAL,CATATAN\n' +
+    '1,26/12/2026,SLD-01,TAMBAH SALDO,Top up kas,Owner,"Rp2.000.000",\n' +
+    '2,26/12/2026,CSH-01,KELUAR,Kertas nota,Toko,"Rp50.000",',
+    'CASH'
+  );
+  assert.equal(parsedCash.length, 2);
+  assert.equal(parsedCash[0].tipe, 'TAMBAH_SALDO');
+  assert.equal(parsedCash[1].tipe, 'KELUAR');
+
+  const parsedBekasi = parseCSVToExpenses(
+    'NO,TANGGAL,KODE NOTA,KATEGORI,KETERANGAN,PENERIMA,NOMINAL,CATATAN\n' +
+    '1,26/12/2026,BKS-01,TRANSFER,Internet,Biznet,"Rp300.000",\n' +
+    '2,26/12/2026,BKS-02,CASH,Konsumsi,Warung,"Rp40.000",',
+    'BEKASI'
+  );
+  assert.equal(parsedBekasi[0].kategori, 'TRANSFER');
+  assert.equal(parsedBekasi[1].kategori, 'CASH');
+
+  // Header-shifted Bekasi CSV (extra column before KATEGORI)
+  const parsedBekasiShiftedHeader = parseCSVToExpenses(
+    'NO,TANGGAL,KODE NOTA,CABANG,KATEGORI,KETERANGAN,PENERIMA,NOMINAL,CATATAN\n' +
+    '1,26/12/2026,BKS-10,Bekasi,TRANSFER,Bayar listrik toko,PLN,"Rp450.000",ok\n' +
+    '2,26/12/2026,BKS-11,Bekasi,CASH,Beli galon,Warung,"Rp25.000",',
+    'BEKASI'
+  );
+  assert.equal(parsedBekasiShiftedHeader[0].kategori, 'TRANSFER');
+  assert.equal(parsedBekasiShiftedHeader[0].keterangan, 'Bayar listrik toko');
+  assert.equal(parsedBekasiShiftedHeader[0].penerima, 'PLN');
+  assert.equal(parsedBekasiShiftedHeader[0].nominal, 450000);
+  assert.equal(parsedBekasiShiftedHeader[1].kategori, 'CASH');
+  assert.equal(parsedBekasiShiftedHeader[1].keterangan, 'Beli galon');
+  assert.equal(parsedBekasiShiftedHeader[1].penerima, 'Warung');
+
+  // Already-saved shifted Bekasi row (Kategori in Keterangan, Keterangan in Penerima)
+  const repaired = repairShiftedBekasiEntry({
+    id: 'b-shift-1',
+    no: 1,
+    tanggal: '2026-12-26',
+    kodeNota: 'BKS-12',
+    kategori: 'CASH',
+    keterangan: 'TRANSFER',
+    penerima: 'Ongkir kurir Bekasi',
+    nominal: 35000,
+    catatan: '',
+  });
+  assert.equal(repaired.kategori, 'TRANSFER');
+  assert.equal(repaired.keterangan, 'Ongkir kurir Bekasi');
+  assert.equal(repaired.penerima, '-');
+
+  // Normal Bekasi row remains intact
+  const untouched = repairShiftedBekasiEntry({
+    id: 'b-ok-1',
+    no: 2,
+    tanggal: '2026-12-26',
+    kodeNota: 'BKS-13',
+    kategori: 'TRANSFER',
+    keterangan: 'Listrik ruko',
+    penerima: 'PLN',
+    nominal: 200000,
+    catatan: '',
+  });
+  assert.equal(untouched.kategori, 'TRANSFER');
+  assert.equal(untouched.keterangan, 'Listrik ruko');
+  assert.equal(untouched.penerima, 'PLN');
+});
+
+test('parseExpenseSheetRows handles banner headers, summary rows, KEPERLUAN header, 2-col Cash, and Indonesian dates', () => {
+  // Bekasi sheet with title banner, blank line, KEPERLUAN column (contains "RP"), shifted extra col, and TOTAL footer
+  const bekasiRows = [
+    ['LAPORAN PENGELUARAN BEKASI DESEMBER 2026'],
+    [],
+    ['NO', 'TANGGAL', 'KODE NOTA', 'CABANG', 'METODE BAYAR', 'KEPERLUAN', 'PENERIMA', 'NOMINAL', 'CATATAN'],
+    ['1', '26 Des 2026', 'BKS-01', 'Bekasi', 'TRANSFER', 'Listrik toko', 'PLN', 'Rp450.000', 'Bulanan'],
+    ['2', '', 'BKS-02', 'Bekasi', 'CASH', 'Air galon', 'Warung', '25.000', ''],
+    ['', '', '', '', '', 'TOTAL', '', 'Rp475.000', ''],
+    ['3', '27.12.2026 10:15:00', 'BKS-03', 'Bekasi', 'TF', 'Kurir paket', 'JNE', '-Rp30.000', ''],
+  ];
+  const bekasi = parseExpenseSheetRows(bekasiRows, 'BEKASI', 'gs-bekasi');
+  assert.equal(bekasi.length, 3);
+  assert.equal(bekasi[0].tanggal, '2026-12-26');
+  assert.equal(bekasi[0].kategori, 'TRANSFER');
+  assert.equal(bekasi[0].keterangan, 'Listrik toko');
+  assert.equal(bekasi[0].penerima, 'PLN');
+  assert.equal(bekasi[0].nominal, 450000);
+  // Blank grouped date inherits previous valid date
+  assert.equal(bekasi[1].tanggal, '2026-12-26');
+  assert.equal(bekasi[1].kategori, 'CASH');
+  assert.equal(bekasi[1].nominal, 25000);
+  // Negative formatted amount becomes positive for Firestore non-neg rule; dot date w/ time parsed cleanly
+  assert.equal(bekasi[2].tanggal, '2026-12-27');
+  assert.equal(bekasi[2].kategori, 'TRANSFER');
+  assert.equal(bekasi[2].nominal, 30000);
+
+  // Cash sheet with 2-column Masuk / Keluar and banner + Saldo Akhir footer
+  const cashRows = [
+    ['SEMURNI GRAND WISATA - KAS HARIAN'],
+    ['NO', 'TANGGAL', 'KODE NOTA', 'KETERANGAN', 'PENERIMA', 'MASUK', 'KELUAR', 'CATATAN'],
+    ['1', '26 Desember 2026', 'SLD-01', 'Setor modal awal', 'Owner', 'Rp5.000.000', '', ''],
+    ['2', '27/12/26', 'CSH-01', 'Beli plastik klip', 'Toko A', '', 'Rp75.000', ''],
+    ['', '', '', 'SISA SALDO', '', '', 'Rp4.925.000', ''],
+  ];
+  const cash = parseExpenseSheetRows(cashRows, 'CASH', 'gs-cash');
+  assert.equal(cash.length, 2);
+  assert.equal(cash[0].tipe, 'TAMBAH_SALDO');
+  assert.equal(cash[0].tanggal, '2026-12-26');
+  assert.equal(cash[0].nominal, 5000000);
+  assert.equal(cash[1].tipe, 'KELUAR');
+  assert.equal(cash[1].tanggal, '2026-12-27');
+  assert.equal(cash[1].nominal, 75000);
+});
+
+test('Cash Tarik Tunai is parsed as TAMBAH_SALDO and inverted Cash polarity is repaired automatically', () => {
+  // Single-column sheet where TIPE is neutral/expense and KETERANGAN has TARIK TUNAI / POTONG SALDO / BIAYA TARIK TUNAI
+  const singleRows = [
+    ['NO', 'TANGGAL', 'KODE NOTA', 'TIPE', 'KETERANGAN', 'PENERIMA', 'NOMINAL', 'CATATAN'],
+    ['1', '26/12/2026', 'CSH-01', 'KELUAR', 'TARIK TUNAI BCA', 'Kas Toko', 'Rp5.000.000', ''],
+    ['2', '26/12/2026', 'CSH-02', 'KELUAR', 'Biaya tarik tunai ATM', 'Bank', 'Rp6.500', ''],
+    ['3', '26/12/2026', 'CSH-03', 'POTONG SALDO', 'Beli galon & kopi', 'Warung', 'Rp45.000', ''],
+  ];
+  const singleParsed = parseExpenseSheetRows(singleRows, 'CASH', 'gs-cash');
+  assert.equal(singleParsed[0].tipe, 'TAMBAH_SALDO');
+  assert.equal(singleParsed[0].kategori, 'SALDO');
+  assert.equal(singleParsed[1].tipe, 'KELUAR');
+  assert.equal(singleParsed[2].tipe, 'KELUAR');
+
+  // 2-column sheet where DEBIT was used for expenses and KREDIT for TARIK TUNAI (inverted polarity)
+  const invertedTwoCol = [
+    ['NO', 'TANGGAL', 'KODE NOTA', 'KETERANGAN', 'PENERIMA', 'DEBIT', 'KREDIT', 'CATATAN'],
+    ['1', '26/12/2026', 'SLD-01', 'Tarik Tunai', 'Kasir', '', 'Rp3.000.000', ''],
+    ['2', '26/12/2026', 'CSH-01', 'Makan siang karyawan', 'Warung', 'Rp120.000', '', ''],
+    ['3', '27/12/2026', 'CSH-02', 'Beli plastik klip', 'Toko A', 'Rp80.000', '', ''],
+  ];
+  const twoColParsed = parseExpenseSheetRows(invertedTwoCol, 'CASH', 'gs-cash');
+  assert.equal(twoColParsed[0].tipe, 'TAMBAH_SALDO');
+  assert.equal(twoColParsed[0].nominal, 3000000);
+  assert.equal(twoColParsed[1].tipe, 'KELUAR');
+  assert.equal(twoColParsed[1].nominal, 120000);
+  assert.equal(twoColParsed[2].tipe, 'KELUAR');
+  assert.equal(twoColParsed[2].nominal, 80000);
+
+  // Repair already-saved inverted entries while preserving genuine "Modal awal" TAMBAH_SALDO
+  const repaired = repairCashExpenseEntries([
+    {
+      id: 'c1',
+      no: 1,
+      tanggal: '2026-12-26',
+      kodeNota: 'SLD-01',
+      kategori: '-',
+      tipe: 'KELUAR',
+      keterangan: 'Tarik tunai Mandiri',
+      penerima: 'Kas Toko',
+      nominal: 2000000,
+      catatan: '',
+    },
+    {
+      id: 'c2',
+      no: 2,
+      tanggal: '2026-12-26',
+      kodeNota: 'CSH-01',
+      kategori: 'SALDO',
+      tipe: 'TAMBAH_SALDO',
+      keterangan: 'Beli lakban & plastik',
+      penerima: 'Toko B',
+      nominal: 50000,
+      catatan: '',
+    },
+    {
+      id: 'c3',
+      no: 3,
+      tanggal: '2026-12-26',
+      kodeNota: 'SLD-02',
+      kategori: 'SALDO',
+      tipe: 'TAMBAH_SALDO',
+      keterangan: 'Modal awal kas toko',
+      penerima: 'Owner',
+      nominal: 1000000,
+      catatan: '',
+    },
+  ]);
+  assert.equal(repaired[0].tipe, 'TAMBAH_SALDO');
+  assert.equal(repaired[0].kategori, 'SALDO');
+  assert.equal(repaired[1].tipe, 'KELUAR');
+  assert.equal(repaired[1].kategori, '-');
+  assert.equal(repaired[2].tipe, 'TAMBAH_SALDO');
+  assert.equal(repaired[2].kategori, 'SALDO');
+});
+
+test('Cash parser skips blank/dated/zero template rows and sorts ascending from NO 1', () => {
+  const rows = [
+    ['NO', 'TANGGAL', 'KODE NOTA', 'TIPE', 'KETERANGAN', 'PENERIMA', 'NOMINAL', 'CATATAN'],
+    ['3', '28/12/2026', 'CSH-03', 'KELUAR', 'Parkir kurir', 'Tukang parkir', 'Rp10.000', ''],
+    ['4', '28/12/2026', '', '', '', '', 'Rp0', ''],
+    ['5', '28/12/2026', '-', '', '-', '-', 'Rp50.000', ''],
+    ['1', '26/12/2026', 'SLD-01', '', 'Tarik Tunai BCA', 'Kas Toko', 'Rp2.000.000', ''],
+    ['6', '29/12/2026', '', '', '', '', '', ''],
+    ['2', '27/12/2026', 'CSH-02', 'KELUAR', 'Beli galon', 'Warung', 'Rp25.000', ''],
+  ];
+  const parsed = parseExpenseSheetRows(rows, 'CASH', 'gs-cash');
+  assert.equal(parsed.length, 3);
+  assert.deepEqual(
+    parsed.map((e) => e.no),
+    [1, 2, 3]
+  );
+  assert.equal(parsed[0].tipe, 'TAMBAH_SALDO');
+  assert.equal(parsed[1].tipe, 'KELUAR');
+  assert.equal(parsed[2].tipe, 'KELUAR');
+});
+
+test('resolveStockStatusAndBuyer handles TERJUAL KE TOTON, buyer in STATUS, SOLD, and stale TERSEDIA', () => {
+  assert.deepEqual(
+    resolveStockStatusAndBuyer({ rawStatus: 'TERJUAL KE TOTON', rawBuyer: '' }),
+    { status: 'TERJUAL', namaPembeli: 'TOTON' }
+  );
+  assert.deepEqual(
+    resolveStockStatusAndBuyer({ rawStatus: 'TERSEDIA', rawBuyer: 'SAID' }),
+    { status: 'TERJUAL', namaPembeli: 'SAID' }
+  );
+  assert.deepEqual(
+    resolveStockStatusAndBuyer({ rawStatus: 'TOTON', rawBuyer: '' }),
+    { status: 'TERJUAL', namaPembeli: 'TOTON' }
+  );
+  assert.deepEqual(
+    resolveStockStatusAndBuyer({ rawStatus: 'SOLD TO SAID', rawBuyer: '' }),
+    { status: 'TERJUAL', namaPembeli: 'SAID' }
+  );
+  assert.deepEqual(
+    resolveStockStatusAndBuyer({ rawStatus: 'TERSEDIA', rawBuyer: '-', nominalJual: 0 }),
+    { status: 'TERSEDIA', namaPembeli: undefined }
+  );
+});
+
+test('Bekasi parser syncs KETERANGAN, BANYAKNYA, HARGA SATUAN without colliding with NOMINAL', () => {
+  const rows = [
+    ['LAPORAN PENGELUARAN BEKASI'],
+    ['NO', 'TANGGAL', 'KODE NOTA', 'KATEGORI', 'KETERANGAN', 'BANYAKNYA', 'HARGA SATUAN', 'TOTAL', 'CATATAN'],
+    ['1', '26/12/2026', 'BKS-01', 'CASH', 'Air galon', '2 galon', 'Rp20.000', 'Rp40.000', 'Rutin'],
+    ['2', '27/12/2026', 'BKS-02', 'TRANSFER', 'Kertas nota', '3 pack', 'Rp15.000', '', ''],
+  ];
+  const parsed = parseExpenseSheetRows(rows, 'BEKASI', 'gs-bekasi');
+  assert.equal(parsed.length, 2);
+  assert.equal(parsed[0].keterangan, 'Air galon');
+  assert.equal(parsed[0].banyaknya, '2 galon');
+  assert.equal(parsed[0].hargaSatuan, 20000);
+  assert.equal(parsed[0].nominal, 40000);
+  assert.equal(parsed[1].keterangan, 'Kertas nota');
+  assert.equal(parsed[1].banyaknya, '3 pack');
+  assert.equal(parsed[1].hargaSatuan, 15000);
+  // Auto-calculated nominal when TOTAL is blank: 3 * 15000 = 45000
+  assert.equal(parsed[1].nominal, 45000);
+});
+
+test('Stock LM syncs JUAL / GRAM, flexible STATUS, buyer prefix stripping, and missing pair derivation', () => {
+  const rows = [
+    ['STOK LOGAM MULIA'],
+    [
+      'NO',
+      'TGL BELI',
+      'KODE',
+      'BRAND',
+      'BERAT (G)',
+      'BELI / GRAM',
+      'NOMINAL BELI',
+      'STATUS',
+      'JUAL / GRAM',
+      'TOTAL JUAL',
+      'KETERANGAN',
+    ],
+    [
+      '1',
+      '20/12/2026',
+      'LM-01',
+      'Antam LM',
+      '5',
+      'Rp2.200.000',
+      'Rp11.000.000',
+      'TERJUAL KE TOTON',
+      'Rp2.350.000',
+      '',
+      '',
+    ],
+    [
+      '2',
+      '21/12/2026',
+      'LM-02',
+      'Antam LM',
+      '10',
+      'Rp2.200.000',
+      'Rp22.000.000',
+      'BELUM TERJUAL',
+      '',
+      'Rp23.800.000',
+      'TERJUAL KE SAID',
+    ],
+    [
+      '3',
+      '22/12/2026',
+      'LM-03',
+      'Antam LM',
+      '2',
+      'Rp2.200.000',
+      'Rp4.400.000',
+      'ETALASE',
+      'Rp0',
+      'Rp0',
+      'STOK TOKO',
+    ],
+  ];
+  const parsed = parseStockRows(rows, 'LM');
+  assert.ok(parsed.detectedColumns.includes('JUAL/G'));
+  assert.equal(parsed.items.length, 3);
+
+  assert.equal(parsed.items[0].status, 'TERJUAL');
+  assert.equal(parsed.items[0].namaPembeli, 'TOTON');
+  assert.equal(parsed.items[0].hargaJualPerGram, 2350000);
+  assert.equal(parsed.items[0].nominalJual, 11750000);
+  assert.equal(parsed.items[0].laba, 750000);
+
+  assert.equal(parsed.items[1].status, 'TERJUAL');
+  assert.equal(parsed.items[1].namaPembeli, 'SAID');
+  assert.equal(parsed.items[1].nominalJual, 23800000);
+  assert.equal(parsed.items[1].hargaJualPerGram, 2380000);
+  assert.equal(parsed.items[1].laba, 1800000);
+
+  assert.equal(parsed.items[2].status, 'TERSEDIA');
+  assert.equal(parsed.items[2].namaPembeli, undefined);
+  assert.equal(parsed.items[2].hargaJualPerGram, undefined);
+  assert.equal(parsed.items[2].nominalJual, undefined);
+
+  // Repair already-saved item missing hargaJualPerGram & showing stale TERSEDIA
+  const repaired = repairStockItem({
+    ...SEED_STOCK_LM[0],
+    beratGram: 10,
+    nominalBeli: 22300000,
+    status: 'TERSEDIA',
+    nominalJual: 24000000,
+    hargaJualPerGram: undefined,
+    namaPembeli: 'TOTON',
+  });
+  assert.equal(repaired.status, 'TERJUAL');
+  assert.equal(repaired.hargaJualPerGram, 2400000);
+  assert.equal(repaired.laba, 1700000);
+});
+
+test('computeKasMasukDetails breaks down all 4 inflow sources and reconciles to totalPendapatan', () => {
+  const base = createInitialLedgerState();
+  const state = {
+    ...base,
+    stockLM: [
+      {
+        ...SEED_STOCK_LM[0],
+        id: 'lm-sold-1',
+        kode: 'LM-10',
+        brand: 'Antam LM',
+        beratGram: 5,
+        status: 'TERJUAL' as const,
+        tanggalJual: '2026-12-26',
+        nominalJual: 12000000,
+        namaPembeli: 'TOTON',
+      },
+      {
+        ...SEED_STOCK_LM[0],
+        id: 'lm-avail-1',
+        status: 'TERSEDIA' as const,
+        nominalJual: undefined,
+      },
+    ],
+    stockSilver: [
+      {
+        ...SEED_STOCK_LM[0],
+        id: 'sv-sold-1',
+        kode: 'SV-01',
+        brand: 'Silver King',
+        beratGram: 100,
+        status: 'TERJUAL' as const,
+        tanggalJual: '2026-12-27',
+        nominalJual: 2500000,
+        namaPembeli: 'SAID',
+      },
+    ],
+    catatanMasak: [
+      {
+        id: 'cm-1',
+        no: 1,
+        tanggal: '2026-12-25',
+        kodeMasak: '1',
+        beratMasuk: 10,
+        beratHasil24k: 8.5,
+        susutGram: 1.5,
+        susutPersen: 15,
+        modalEmas: 15000000,
+        biayaMasak: 250000,
+        hargaJualPerGram: 2100000,
+        totalPenjualan: 17850000,
+        labaBersih: 2600000,
+        pembeli: 'Budi',
+        keterangan: 'Batch 1',
+      },
+    ],
+    purchases: [
+      {
+        ...SEED_PURCHASES[0],
+        id: 'p-op-1',
+        tanggal: '2026-12-24',
+        kode: 'GP-01',
+        nominalJualOP: 3500000,
+        namaRekening: 'Sari',
+      },
+    ],
+  };
+
+  const report = computeMonthlyFinancialReport(state);
+  const details = computeKasMasukDetails(state);
+
+  assert.equal(details.totalCount, 4);
+  assert.equal(details.totalNominal, report.totals.totalPendapatan);
+  assert.equal(details.totalNominal, 12000000 + 2500000 + 17850000 + 3500000);
+  // Sorted newest first
+  assert.equal(details.items[0].source, 'SILVER');
+  assert.equal(details.items[0].pihak, 'SAID');
+  assert.equal(details.items[1].source, 'LM');
+  assert.equal(details.items[1].pihak, 'TOTON');
+  assert.equal(details.items[2].source, 'MASAK');
+  assert.equal(details.items[3].source, 'OP');
+
+  const byKey = Object.fromEntries(details.bySource.map((s) => [s.key, s]));
+  assert.equal(byKey.LM.total, 12000000);
+  assert.equal(byKey.SILVER.total, 2500000);
+  assert.equal(byKey.MASAK.total, 17850000);
+  assert.equal(byKey.OP.total, 3500000);
+});
+

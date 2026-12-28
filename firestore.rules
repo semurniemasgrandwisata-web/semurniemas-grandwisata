@@ -203,16 +203,19 @@ service cloud.firestore {
           'penerima', 'nominal', 'catatan', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'ownerId', 'no', 'tanggal', 'kodeNota', 'kategori', 'keterangan',
-          'penerima', 'nominal', 'catatan', 'createdAt', 'updatedAt'
+          'ownerId', 'no', 'tanggal', 'kodeNota', 'kategori', 'tipe', 'keterangan',
+          'penerima', 'banyaknya', 'hargaSatuan', 'nominal', 'catatan', 'createdAt', 'updatedAt'
         ])
         && data.ownerId is string && data.ownerId == userId && isValidId(data.ownerId)
         && isNonNegInt(data, 'no')
         && isStr(data, 'tanggal', 20)
         && isStr(data, 'kodeNota', 80)
         && isStr(data, 'kategori', 80)
+        && (!('tipe' in data) || data.tipe in ['KELUAR', 'TAMBAH_SALDO'])
         && isStr(data, 'keterangan', 300)
         && isStr(data, 'penerima', 120)
+        && isOptString(data, 'banyaknya', 80)
+        && isOptNumber(data, 'hargaSatuan', 0)
         && isNonNegNum(data, 'nominal')
         && isStr(data, 'catatan', 300)
         && data.createdAt is timestamp
@@ -273,7 +276,7 @@ service cloud.firestore {
 
       // Sheet 1: Rekapan Pembelian Emas
       match /purchases/{purchaseId} {
-        allow get: if isOwner(userId) && isValidId(purchaseId) && existing().ownerId == userId;
+        allow get: if isOwner(userId) && isValidId(purchaseId) && (resource == null || existing().ownerId == userId);
         allow list: if isOwner(userId) && existing().ownerId == userId;
         allow create: if isOwner(userId) && isValidId(purchaseId)
           && isValidGoldPurchase(incoming(), userId)
@@ -292,7 +295,7 @@ service cloud.firestore {
 
       // Sheet 3: Catatan Masak
       match /catatanMasak/{entryId} {
-        allow get: if isOwner(userId) && isValidId(entryId) && existing().ownerId == userId;
+        allow get: if isOwner(userId) && isValidId(entryId) && (resource == null || existing().ownerId == userId);
         allow list: if isOwner(userId) && existing().ownerId == userId;
         allow create: if isOwner(userId) && isValidId(entryId)
           && isValidCatatanMasak(incoming(), userId)
@@ -310,7 +313,7 @@ service cloud.firestore {
 
       // Sheet 4: Stock LM
       match /stockLM/{itemId} {
-        allow get: if isOwner(userId) && isValidId(itemId) && existing().ownerId == userId;
+        allow get: if isOwner(userId) && isValidId(itemId) && (resource == null || existing().ownerId == userId);
         allow list: if isOwner(userId) && existing().ownerId == userId;
         allow create: if isOwner(userId) && isValidId(itemId)
           && isValidStockItem(incoming(), userId, 'LM')
@@ -318,29 +321,19 @@ service cloud.firestore {
         allow update: if isOwner(userId) && isValidId(itemId)
           && isValidStockItem(incoming(), userId, 'LM')
           && hasValidUpdateMeta(userId)
-          && (
-            (
-              existing().status == 'TERSEDIA' &&
-              incoming().status == 'TERJUAL' &&
-              incoming().diff(existing()).affectedKeys().hasOnly([
-                'status', 'tanggalJual', 'hargaJualPerGram', 'nominalJual',
-                'namaPembeli', 'metodeBayarJual', 'nomorNotaJual', 'laba', 'updatedAt'
-              ])
-            ) || (
-              existing().status == incoming().status &&
-              incoming().diff(existing()).affectedKeys().hasOnly([
-                'no', 'tanggalBeli', 'kode', 'brand', 'tahunSeri', 'beratGram',
-                'kadar', 'hargaBeliPerGram', 'nominalBeli', 'supplier',
-                'sourcePurchaseId', 'updatedAt'
-              ])
-            )
-          );
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'no', 'tanggalBeli', 'kode', 'brand', 'tahunSeri', 'beratGram',
+            'kadar', 'hargaBeliPerGram', 'nominalBeli', 'supplier', 'status',
+            'tanggalJual', 'hargaJualPerGram', 'nominalJual',
+            'namaPembeli', 'metodeBayarJual', 'nomorNotaJual', 'laba',
+            'sourcePurchaseId', 'updatedAt'
+          ]);
         allow delete: if isOwner(userId) && isValidId(itemId) && existing().ownerId == userId;
       }
 
       // Sheet 5: Stock Silver King
       match /stockSilver/{itemId} {
-        allow get: if isOwner(userId) && isValidId(itemId) && existing().ownerId == userId;
+        allow get: if isOwner(userId) && isValidId(itemId) && (resource == null || existing().ownerId == userId);
         allow list: if isOwner(userId) && existing().ownerId == userId;
         allow create: if isOwner(userId) && isValidId(itemId)
           && isValidStockItem(incoming(), userId, 'SILVER')
@@ -348,29 +341,19 @@ service cloud.firestore {
         allow update: if isOwner(userId) && isValidId(itemId)
           && isValidStockItem(incoming(), userId, 'SILVER')
           && hasValidUpdateMeta(userId)
-          && (
-            (
-              existing().status == 'TERSEDIA' &&
-              incoming().status == 'TERJUAL' &&
-              incoming().diff(existing()).affectedKeys().hasOnly([
-                'status', 'tanggalJual', 'hargaJualPerGram', 'nominalJual',
-                'namaPembeli', 'metodeBayarJual', 'nomorNotaJual', 'laba', 'updatedAt'
-              ])
-            ) || (
-              existing().status == incoming().status &&
-              incoming().diff(existing()).affectedKeys().hasOnly([
-                'no', 'tanggalBeli', 'kode', 'brand', 'tahunSeri', 'beratGram',
-                'kadar', 'hargaBeliPerGram', 'nominalBeli', 'supplier',
-                'sourcePurchaseId', 'updatedAt'
-              ])
-            )
-          );
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'no', 'tanggalBeli', 'kode', 'brand', 'tahunSeri', 'beratGram',
+            'kadar', 'hargaBeliPerGram', 'nominalBeli', 'supplier', 'status',
+            'tanggalJual', 'hargaJualPerGram', 'nominalJual',
+            'namaPembeli', 'metodeBayarJual', 'nomorNotaJual', 'laba',
+            'sourcePurchaseId', 'updatedAt'
+          ]);
         allow delete: if isOwner(userId) && isValidId(itemId) && existing().ownerId == userId;
       }
 
       // Sheet 6: Pengeluaran Cash
       match /pengeluaranCash/{expenseId} {
-        allow get: if isOwner(userId) && isValidId(expenseId) && existing().ownerId == userId;
+        allow get: if isOwner(userId) && isValidId(expenseId) && (resource == null || existing().ownerId == userId);
         allow list: if isOwner(userId) && existing().ownerId == userId;
         allow create: if isOwner(userId) && isValidId(expenseId)
           && isValidExpenseEntry(incoming(), userId)
@@ -379,7 +362,7 @@ service cloud.firestore {
           && isValidExpenseEntry(incoming(), userId)
           && hasValidUpdateMeta(userId)
           && incoming().diff(existing()).affectedKeys().hasOnly([
-            'no', 'tanggal', 'kodeNota', 'kategori', 'keterangan',
+            'no', 'tanggal', 'kodeNota', 'kategori', 'tipe', 'keterangan',
             'penerima', 'nominal', 'catatan', 'updatedAt'
           ]);
         allow delete: if isOwner(userId) && isValidId(expenseId) && existing().ownerId == userId;
@@ -387,7 +370,7 @@ service cloud.firestore {
 
       // Sheet 7: Pengeluaran Bekasi
       match /pengeluaranBekasi/{expenseId} {
-        allow get: if isOwner(userId) && isValidId(expenseId) && existing().ownerId == userId;
+        allow get: if isOwner(userId) && isValidId(expenseId) && (resource == null || existing().ownerId == userId);
         allow list: if isOwner(userId) && existing().ownerId == userId;
         allow create: if isOwner(userId) && isValidId(expenseId)
           && isValidExpenseEntry(incoming(), userId)
@@ -396,15 +379,15 @@ service cloud.firestore {
           && isValidExpenseEntry(incoming(), userId)
           && hasValidUpdateMeta(userId)
           && incoming().diff(existing()).affectedKeys().hasOnly([
-            'no', 'tanggal', 'kodeNota', 'kategori', 'keterangan',
-            'penerima', 'nominal', 'catatan', 'updatedAt'
+            'no', 'tanggal', 'kodeNota', 'kategori', 'tipe', 'keterangan',
+            'penerima', 'banyaknya', 'hargaSatuan', 'nominal', 'catatan', 'updatedAt'
           ]);
         allow delete: if isOwner(userId) && isValidId(expenseId) && existing().ownerId == userId;
       }
 
       // Saved AI summaries (document analysis & live search results)
       match /aiLogs/{logId} {
-        allow get: if isOwner(userId) && isValidId(logId) && existing().ownerId == userId;
+        allow get: if isOwner(userId) && isValidId(logId) && (resource == null || existing().ownerId == userId);
         allow list: if isOwner(userId) && existing().ownerId == userId;
         allow create: if isOwner(userId) && isValidId(logId)
           && isValidAiInsightLog(incoming(), userId)

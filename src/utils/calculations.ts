@@ -149,8 +149,10 @@ export interface StockSummary {
   totalPcs: number;
   tersediaPcs: number;
   terjualPcs: number;
+  totalGram: number;
   tersediaGram: number;
   terjualGram: number;
+  totalModalPembelian: number;
   modalAktif: number;
   modalTerjual: number;
   omzetTerjual: number;
@@ -160,14 +162,20 @@ export interface StockSummary {
 export function computeStockSummary(items: StockItem[]): StockSummary {
   const tersedia = items.filter((i) => i.status === 'TERSEDIA');
   const terjual = items.filter((i) => i.status === 'TERJUAL');
+  const tersediaGram = tersedia.reduce((s, i) => s + i.beratGram, 0);
+  const terjualGram = terjual.reduce((s, i) => s + i.beratGram, 0);
+  const modalAktif = tersedia.reduce((s, i) => s + i.nominalBeli, 0);
+  const modalTerjual = terjual.reduce((s, i) => s + i.nominalBeli, 0);
   return {
     totalPcs: items.length,
     tersediaPcs: tersedia.length,
     terjualPcs: terjual.length,
-    tersediaGram: tersedia.reduce((s, i) => s + i.beratGram, 0),
-    terjualGram: terjual.reduce((s, i) => s + i.beratGram, 0),
-    modalAktif: tersedia.reduce((s, i) => s + i.nominalBeli, 0),
-    modalTerjual: terjual.reduce((s, i) => s + i.nominalBeli, 0),
+    totalGram: tersediaGram + terjualGram,
+    tersediaGram,
+    terjualGram,
+    totalModalPembelian: modalAktif + modalTerjual,
+    modalAktif,
+    modalTerjual,
     omzetTerjual: terjual.reduce((s, i) => s + (i.nominalJual || 0), 0),
     realisasiLaba: terjual.reduce((s, i) => s + (i.laba || 0), 0),
   };
@@ -211,6 +219,8 @@ export interface DashboardMetrics {
   stockLM: StockSummary;
   stockSilver: StockSummary;
   totalPengeluaranCash: number;
+  totalTambahSaldoCash: number;
+  sisaSaldoCash: number;
   totalPengeluaranBekasi: number;
   totalPengeluaranOperasional: number;
   totalModalKeluar: number;
@@ -262,7 +272,10 @@ export function computeDashboardMetrics(state: LedgerState): DashboardMetrics {
   const totalCatatanPenjualan = catatanMasak.reduce((s, c) => s + c.totalPenjualan, 0);
   const totalCatatanLaba = catatanMasak.reduce((s, c) => s + c.labaBersih, 0);
 
-  const totalPengeluaranCash = pengeluaranCash.reduce((s, e) => s + e.nominal, 0);
+  const cashSummary = computeCashBalanceSummary(pengeluaranCash);
+  const totalPengeluaranCash = cashSummary.totalPengeluaran;
+  const totalTambahSaldoCash = cashSummary.totalTambahSaldo;
+  const sisaSaldoCash = cashSummary.sisaSaldo;
   const totalPengeluaranBekasi = pengeluaranBekasi.reduce((s, e) => s + e.nominal, 0);
   const totalPengeluaranOperasional = totalPengeluaranCash + totalPengeluaranBekasi;
 
@@ -350,6 +363,8 @@ export function computeDashboardMetrics(state: LedgerState): DashboardMetrics {
     stockLM: lmSummary,
     stockSilver: silverSummary,
     totalPengeluaranCash,
+    totalTambahSaldoCash,
+    sisaSaldoCash,
     totalPengeluaranBekasi,
     totalPengeluaranOperasional,
     totalModalKeluar: totalNominalBeli + totalPengeluaranOperasional,
@@ -461,8 +476,787 @@ export function buildLMStockEntryFromPurchase(
   };
 }
 
+export function isCashTopUp(entry: Pick<ExpenseEntry, 'tipe'>): boolean {
+  return entry.tipe === 'TAMBAH_SALDO';
+}
+
+export function isBekasiCategoryToken(raw: string | undefined): boolean {
+  const token = String(raw || '')
+    .trim()
+    .toUpperCase()
+    .replace(/\s+/g, ' ');
+  return (
+    token === 'CASH' ||
+    token === 'TUNAI' ||
+    token === 'TRANSFER' ||
+    token === 'TRANFER' ||
+    token === 'TF'
+  );
+}
+
+export function normalizeBekasiCategory(raw: string | undefined): 'CASH' | 'TRANSFER' {
+  const upper = String(raw || '').trim().toUpperCase();
+  return upper.includes('TRAN') || upper === 'TF' ? 'TRANSFER' : 'CASH';
+}
+
+/**
+ * Repairs Bekasi expense entries whose columns were shifted right by one
+ * (where Kategori landed in Keterangan and Keterangan landed in Penerima).
+ */
+export function repairShiftedBekasiEntry(entry: ExpenseEntry): ExpenseEntry {
+  const ketTrim = String(entry.keterangan || '').trim();
+  const penTrim = String(entry.penerima || '').trim();
+  if (isBekasiCategoryToken(ketTrim) && penTrim && penTrim !== '-') {
+    return {
+      ...entry,
+      kategori: normalizeBekasiCategory(ketTrim),
+      keterangan: penTrim,
+      penerima: '-',
+    };
+  }
+  return {
+    ...entry,
+    kategori: normalizeBekasiCategory(entry.kategori),
+  };
+}
+
+export function parseQuantityFromBanyaknya(raw: string | undefined): number {
+  const s = String(raw || '').trim();
+  if (!s || s === '-' || /^RP\b/i.test(s)) return 0;
+  const match = s.match(/^(\d+(?:[.,]\d+)?)/);
+  if (!match) return 0;
+  const num = Number(match[1].replace(',', '.'));
+  return Number.isFinite(num) && num > 0 ? num : 0;
+}
+
+export interface ExpenseColumnIndices {
+  headerRowIndex: number;
+  no: number;
+  tanggal: number;
+  kodeNota: number;
+  kategori: number;
+  keterangan: number;
+  penerima: number;
+  banyaknya: number;
+  hargaSatuan: number;
+  nominal: number;
+  nominalMasuk: number;
+  nominalKeluar: number;
+  catatan: number;
+  matchedByHeader: boolean;
+}
+
+function normalizeHeaderCell(raw: string | undefined): string {
+  return String(raw || '')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9\s/]+/g, ' ')
+    .replace(/\s+/g, ' ');
+}
+
+function isSummaryOrFooterRow(textJoined: string): boolean {
+  const clean = textJoined.trim().toUpperCase();
+  if (!clean) return false;
+  return (
+    /^(TOTAL|SUB\s*TOTAL|SUBTOTAL|GRAND\s*TOTAL|JUMLAH|SALDO\s*AKHIR|SISA\s*SALDO|SALDO\s*AWAL|RINGKASAN|REKAP)\b/.test(
+      clean
+    ) && !/^REKAP\s+NOTA/.test(clean)
+  );
+}
+
+function isCashExplicitExpenseText(raw: string | undefined): boolean {
+  const upper = String(raw || '').trim().toUpperCase();
+  if (!upper) return false;
+  return (
+    /\b(POTONG\s*SALDO|KURANG\s*SALDO|PAKAI\s*SALDO|AMBIL\s*SALDO|SALDO\s*KELUAR|PEMAKAIAN\s*SALDO|KELUAR|PENGELUARAN|BELANJA|BAYAR|BIAYA|ADMIN|FEE|ONGKIR|OPERASIONAL)\b/.test(
+      upper
+    )
+  );
+}
+
+/**
+ * Matches unambiguous bank-to-cash-drawer withdrawals ("TARIK TUNAI" etc.),
+ * excluding fee/admin charges like "BIAYA TARIK TUNAI" or "ADMIN TARIK TUNAI".
+ */
+export function isCashTarikTunaiText(raw: string | undefined): boolean {
+  const upper = String(raw || '').trim().toUpperCase();
+  if (!upper) return false;
+  if (/^(BIAYA|ADMIN|FEE|ONGKOS|PAJAK|POTONGAN|BAYAR)\b/.test(upper)) return false;
+  return /\b(TARIK\s*TUNAI|TARIK\s*CASH|PENARIKAN\s*TUNAI|PENARIKAN\s*CASH|TARIK\s*ATM|TARIK\s*DANA|TARIK\s*UANG)\b/.test(
+    upper
+  );
+}
+
+function isCashTopUpToken(raw: string | undefined): boolean {
+  const upper = String(raw || '').trim().toUpperCase();
+  if (!upper) return false;
+  // Explicit deduction / expense terms always win over ambiguous "SALDO" or "TARIK" substrings.
+  if (isCashExplicitExpenseText(upper)) return false;
+  if (isCashTarikTunaiText(upper)) return true;
+  return (
+    upper === 'SALDO' ||
+    upper === '+SALDO' ||
+    upper === '+ SALDO' ||
+    upper === 'MASUK' ||
+    upper === '+MASUK' ||
+    upper === '+ MASUK' ||
+    upper.includes('TAMBAH SALDO') ||
+    upper.includes('ISI SALDO') ||
+    upper.includes('SALDO MASUK') ||
+    upper.includes('KAS MASUK') ||
+    upper.includes('UANG MASUK') ||
+    upper.includes('CASH IN') ||
+    upper.includes('TOP UP') ||
+    upper.includes('TOPUP') ||
+    upper.includes('SETOR') ||
+    upper.includes('DEBIT') ||
+    upper.includes('DEBET') ||
+    /\bMODAL\b/.test(upper)
+  );
+}
+
+function isCashTopUpFromDescription(desc: string | undefined): boolean {
+  const upper = String(desc || '').trim().toUpperCase();
+  if (!upper) return false;
+  if (/^(BIAYA|ADMIN|FEE|ONGKOS|PAJAK|POTONGAN|POTONG\s*SALDO|SALDO\s*KELUAR|BAYAR)\b/.test(upper)) {
+    return false;
+  }
+  if (isCashTarikTunaiText(upper)) return true;
+  return (
+    /^(TAMBAH\s*SALDO|ISI\s*SALDO|SALDO\s*MASUK|TOP\s*UP|TOPUP|KAS\s*MASUK|UANG\s*MASUK|CASH\s*IN|SETOR\s*(?:MODAL|SALDO|KAS|TUNAI)|MODAL\s*AWAL)\b/.test(
+      upper
+    )
+  );
+}
+
+/**
+ * Repairs Cash ledger entries whose polarity was inverted (e.g., "TARIK TUNAI" marked
+ * as KELUAR while ordinary expenses were marked as "+ SALDO" / TAMBAH_SALDO).
+ */
+export function repairCashExpenseEntries(entries: ExpenseEntry[]): ExpenseEntry[] {
+  if (!Array.isArray(entries) || entries.length === 0) return [];
+
+  const hasInvertedTarikTunai = entries.some(
+    (e) =>
+      isCashTarikTunaiText(e.keterangan) &&
+      e.tipe !== 'TAMBAH_SALDO'
+  );
+  const hasNonTopUpMarkedAsSaldo = entries.some(
+    (e) =>
+      e.tipe === 'TAMBAH_SALDO' &&
+      !isCashTopUpFromDescription(e.keterangan) &&
+      !isCashTarikTunaiText(e.keterangan)
+  );
+  const invertWholeSheet = hasInvertedTarikTunai && hasNonTopUpMarkedAsSaldo;
+
+  return entries.map((e) => {
+    const ket = String(e.keterangan || '').trim();
+    const isTarikTunai = isCashTarikTunaiText(ket);
+    const isLegitTopUpDesc = isCashTopUpFromDescription(ket);
+    const isExplicitExpense =
+      /^(BIAYA|ADMIN|FEE|ONGKOS|PAJAK|POTONGAN|POTONG\s*SALDO|SALDO\s*KELUAR|KURANG\s*SALDO|PAKAI\s*SALDO)\b/i.test(
+        ket
+      );
+
+    let nextTipe: 'KELUAR' | 'TAMBAH_SALDO' =
+      e.tipe === 'TAMBAH_SALDO' ? 'TAMBAH_SALDO' : 'KELUAR';
+
+    if (isTarikTunai) {
+      nextTipe = 'TAMBAH_SALDO';
+    } else if (isExplicitExpense && nextTipe === 'TAMBAH_SALDO') {
+      nextTipe = 'KELUAR';
+    } else if (invertWholeSheet && nextTipe === 'TAMBAH_SALDO' && !isLegitTopUpDesc) {
+      nextTipe = 'KELUAR';
+    }
+
+    const nextKategori = nextTipe === 'TAMBAH_SALDO' ? 'SALDO' : '-';
+    if (e.tipe === nextTipe && e.kategori === nextKategori) return e;
+    return {
+      ...e,
+      tipe: nextTipe,
+      kategori: nextKategori,
+    };
+  });
+}
+
+function matchExpenseHeaderRow(headerRow: string[]): ExpenseColumnIndices & { hitCount: number } {
+  const norm = headerRow.map(normalizeHeaderCell);
+
+  const findCol = (predicates: Array<(h: string) => boolean>, exclude: number[] = []): number => {
+    for (const pred of predicates) {
+      const idx = norm.findIndex(
+        (h, i) => h.length > 0 && !exclude.includes(i) && pred(h)
+      );
+      if (idx !== -1) return idx;
+    }
+    return -1;
+  };
+
+  const no = findCol([(h) => h === 'NO' || h === 'NOMOR' || h === 'NO URUT']);
+  const tanggal = findCol([
+    (h) => h === 'TANGGAL' || h === 'TGL' || h === 'DATE',
+    (h) => /\b(TANGGAL|TGL|DATE)\b/.test(h),
+  ]);
+  const kodeNota = findCol(
+    [
+      (h) =>
+        h === 'KODE NOTA' ||
+        h === 'NO NOTA' ||
+        h === 'NOMOR NOTA' ||
+        h === 'KODE' ||
+        h === 'NO BUKTI' ||
+        h === 'REF',
+      (h) => /\b(KODE|NOTA|BUKTI|REF)\b/.test(h),
+    ],
+    [no, tanggal].filter((x) => x !== -1)
+  );
+  const kategori = findCol(
+    [
+      (h) =>
+        h === 'KATEGORI' ||
+        h === 'TIPE' ||
+        h === 'TYPE' ||
+        h === 'METODE' ||
+        h === 'METODE BAYAR' ||
+        h === 'CARA BAYAR' ||
+        h === 'PEMBAYARAN' ||
+        h === 'JENIS' ||
+        h === 'VIA' ||
+        h === 'CASH/TF' ||
+        h === 'CASH/TRANSFER',
+      (h) => /\b(KATEGORI|TIPE|METODE|PEMBAYARAN|JENIS|CASH\/TF|CASH\/TRANSFER)\b/.test(h),
+    ],
+    [no, tanggal, kodeNota].filter((x) => x !== -1)
+  );
+  const keterangan = findCol(
+    [
+      (h) =>
+        h === 'KETERANGAN' ||
+        h === 'URAIAN' ||
+        h === 'DESKRIPSI' ||
+        h === 'KEPERLUAN' ||
+        h === 'PERIHAL' ||
+        h === 'RINCIAN' ||
+        h === 'DETAIL' ||
+        h === 'NAMA BARANG' ||
+        h === 'BARANG' ||
+        h === 'ITEM' ||
+        h === 'KEBUTUHAN',
+      (h) => /\b(KETERANGAN|URAIAN|DESKRIPSI|KEPERLUAN|PERIHAL|RINCIAN|NAMA BARANG|KEBUTUHAN)\b/.test(h),
+    ],
+    [no, tanggal, kodeNota, kategori].filter((x) => x !== -1)
+  );
+  const hargaSatuan = findCol(
+    [
+      (h) =>
+        h === 'HARGA SATUAN' ||
+        h === 'HRG SATUAN' ||
+        h === 'HARGA/SATUAN' ||
+        h === 'HARGA PCS' ||
+        h === 'HARGA/PCS' ||
+        h === 'HARGA PER UNIT' ||
+        h === 'HARGA UNIT' ||
+        h === 'UNIT PRICE' ||
+        h === 'TARIF' ||
+        h === 'HARGA',
+      (h) =>
+        /\b(HARGA\s*SATUAN|HRG\s*SATUAN|HARGA\/SATUAN|HARGA\s*PCS|HARGA\/PCS|HARGA\s*UNIT|UNIT\s*PRICE|HARGA\s*PER)\b/.test(
+          h
+        ),
+    ],
+    [no, tanggal, kodeNota, kategori, keterangan].filter((x) => x !== -1)
+  );
+  const banyaknya = findCol(
+    [
+      (h) =>
+        h === 'BANYAKNYA' ||
+        h === 'BANYAK' ||
+        h === 'QTY' ||
+        h === 'QUANTITY' ||
+        h === 'JUMLAH BARANG' ||
+        h === 'JML BARANG' ||
+        h === 'JML' ||
+        h === 'VOLUME' ||
+        h === 'UNIT',
+      (h) =>
+        !/\b(HARGA|HRG|PRICE|RP|RUPIAH|NOMINAL|TOTAL)\b/.test(h) &&
+        /\b(BANYAKNYA|BANYAK|QTY|QUANTITY|JUMLAH\s*BARANG|JML\s*BARANG|VOLUME)\b/.test(h),
+    ],
+    [no, tanggal, kodeNota, kategori, keterangan, hargaSatuan].filter((x) => x !== -1)
+  );
+  const penerima = findCol(
+    [
+      (h) =>
+        h === 'PENERIMA' ||
+        h === 'SUMBER / PENERIMA' ||
+        h === 'SUMBER/PENERIMA' ||
+        h === 'SUMBER' ||
+        h === 'DISETOR OLEH' ||
+        h === 'TUJUAN' ||
+        h === 'VENDOR' ||
+        h === 'TOKO' ||
+        h === 'NAMA',
+      (h) => /\b(PENERIMA|SUMBER|TUJUAN|DISETOR|VENDOR|TOKO)\b/.test(h),
+    ],
+    [no, tanggal, kodeNota, kategori, keterangan, banyaknya, hargaSatuan].filter((x) => x !== -1)
+  );
+  const usedBase = [no, tanggal, kodeNota, kategori, keterangan, banyaknya, hargaSatuan, penerima].filter(
+    (x) => x !== -1
+  );
+
+  const nominalMasuk = findCol(
+    [
+      (h) =>
+        h === 'MASUK' ||
+        h === 'DEBIT' ||
+        h === 'DEBET' ||
+        h === 'KAS MASUK' ||
+        h === 'UANG MASUK' ||
+        h === 'NOMINAL MASUK' ||
+        h === 'SALDO MASUK' ||
+        h === 'TAMBAH SALDO',
+      (h) => /\b(MASUK|DEBIT|DEBET)\b/.test(h),
+    ],
+    usedBase
+  );
+  const nominalKeluar = findCol(
+    [
+      (h) =>
+        h === 'KELUAR' ||
+        h === 'KREDIT' ||
+        h === 'KAS KELUAR' ||
+        h === 'UANG KELUAR' ||
+        h === 'NOMINAL KELUAR' ||
+        h === 'PENGELUARAN',
+      (h) => /\b(KELUAR|KREDIT)\b/.test(h),
+    ],
+    [...usedBase, nominalMasuk].filter((x) => x !== -1)
+  );
+  const nominal = findCol(
+    [
+      (h) =>
+        h === 'NOMINAL' ||
+        h === 'JUMLAH' ||
+        h === 'TOTAL' ||
+        h === 'TOTAL HARGA' ||
+        h === 'SUBTOTAL' ||
+        h === 'NILAI' ||
+        h === 'BIAYA',
+      (h) =>
+        !/\b(SATUAN|BARANG)\b/.test(h) &&
+        /\b(NOMINAL|JUMLAH|TOTAL|NILAI|BIAYA|RP|RUPIAH)\b/.test(h),
+    ],
+    [...usedBase, nominalMasuk, nominalKeluar].filter((x) => x !== -1)
+  );
+  const catatan = findCol(
+    [
+      (h) => h === 'CATATAN' || h === 'NOTE' || h === 'NOTES' || h === 'MEMO',
+      (h) => /\b(CATATAN|NOTE|NOTES|MEMO|KET TAMBAHAN)\b/.test(h),
+    ],
+    [...usedBase, nominalMasuk, nominalKeluar, nominal].filter((x) => x !== -1)
+  );
+
+  // If a sheet had plain "HARGA" with NO separate NOMINAL/JUMLAH/TOTAL column, treat it as nominal.
+  let finalHargaSatuan = hargaSatuan;
+  let finalNominal = nominal;
+  if (
+    finalNominal === -1 &&
+    finalHargaSatuan !== -1 &&
+    !/\b(SATUAN|UNIT|PCS|PER)\b/.test(norm[finalHargaSatuan] || '')
+  ) {
+    finalNominal = finalHargaSatuan;
+    finalHargaSatuan = -1;
+  }
+
+  const hitCount = [
+    no,
+    tanggal,
+    kodeNota,
+    kategori,
+    keterangan,
+    banyaknya,
+    finalHargaSatuan,
+    penerima,
+    finalNominal,
+    nominalMasuk,
+    nominalKeluar,
+  ].filter((i) => i !== -1).length;
+
+  return {
+    headerRowIndex: 0,
+    no,
+    tanggal,
+    kodeNota,
+    kategori,
+    keterangan,
+    penerima,
+    banyaknya,
+    hargaSatuan: finalHargaSatuan,
+    nominal: finalNominal,
+    nominalMasuk,
+    nominalKeluar,
+    catatan,
+    matchedByHeader: hitCount >= 2,
+    hitCount,
+  };
+}
+
+/**
+ * Maps spreadsheet/CSV column positions from the header row for Sheet 6/7
+ * (PENGELUARAN CASH / PENGELUARAN BEKASI), falling back to standard indices 0..7.
+ */
+export function resolveExpenseColumnIndices(headerRow: string[] = []): ExpenseColumnIndices {
+  const matched = matchExpenseHeaderRow(headerRow);
+  if (!matched.matchedByHeader) {
+    return {
+      headerRowIndex: 0,
+      no: 0,
+      tanggal: 1,
+      kodeNota: 2,
+      kategori: 3,
+      keterangan: 4,
+      penerima: 5,
+      banyaknya: -1,
+      hargaSatuan: -1,
+      nominal: 6,
+      nominalMasuk: -1,
+      nominalKeluar: -1,
+      catatan: 7,
+      matchedByHeader: false,
+    };
+  }
+  return {
+    headerRowIndex: 0,
+    no: matched.no,
+    tanggal: matched.tanggal,
+    kodeNota: matched.kodeNota,
+    kategori: matched.kategori,
+    keterangan: matched.keterangan,
+    penerima: matched.penerima,
+    banyaknya: matched.banyaknya,
+    hargaSatuan: matched.hargaSatuan,
+    nominal: matched.nominal,
+    nominalMasuk: matched.nominalMasuk,
+    nominalKeluar: matched.nominalKeluar,
+    catatan: matched.catatan,
+    matchedByHeader: true,
+  };
+}
+
+/**
+ * Finds the true header row within the first 12 rows (skips blank & title banner rows).
+ */
+export function detectExpenseHeader(rows: string[][]): ExpenseColumnIndices {
+  const scanLimit = Math.min(rows.length, 12);
+  let best: (ExpenseColumnIndices & { hitCount: number }) | null = null;
+  for (let r = 0; r < scanLimit; r += 1) {
+    const candidate = matchExpenseHeaderRow(rows[r] || []);
+    if (candidate.matchedByHeader && (!best || candidate.hitCount > best.hitCount)) {
+      best = { ...candidate, headerRowIndex: r };
+    }
+  }
+  if (best) {
+    return {
+      headerRowIndex: best.headerRowIndex,
+      no: best.no,
+      tanggal: best.tanggal,
+      kodeNota: best.kodeNota,
+      kategori: best.kategori,
+      keterangan: best.keterangan,
+      penerima: best.penerima,
+      banyaknya: best.banyaknya,
+      hargaSatuan: best.hargaSatuan,
+      nominal: best.nominal,
+      nominalMasuk: best.nominalMasuk,
+      nominalKeluar: best.nominalKeluar,
+      catatan: best.catatan,
+      matchedByHeader: true,
+    };
+  }
+  return resolveExpenseColumnIndices(rows[0] || []);
+}
+
+/**
+ * Parses Sheet 6/7 tabular rows (from Google Sheets or CSV) into clean ExpenseEntry records.
+ * Handles banner rows, shifted headers, 2-column Cash Masuk/Keluar, summary/total rows,
+ * grouped blank dates, negative numbers, and shifted Bekasi rows.
+ */
+export function parseExpenseSheetRows(
+  rows: string[][],
+  target: 'CASH' | 'BEKASI' | undefined,
+  idPrefix: string
+): ExpenseEntry[] {
+  const out: ExpenseEntry[] = [];
+  if (!rows || rows.length === 0) return out;
+
+  const colIdx = detectExpenseHeader(rows);
+  const startRow = colIdx.matchedByHeader ? colIdx.headerRowIndex + 1 : 1;
+  const cell = (cols: string[], idx: number) => (idx >= 0 ? String(cols[idx] ?? '').trim() : '');
+  const todayISO = new Date().toISOString().slice(0, 10);
+  let lastTanggal = '';
+
+  // Pre-scan 2-column Cash sheets to detect inverted MASUK/KELUAR (or DEBIT/KREDIT) polarity.
+  let invertTwoColCash = false;
+  if (target === 'CASH' && colIdx.nominalMasuk >= 0 && colIdx.nominalKeluar >= 0) {
+    let topUpInMasuk = 0;
+    let topUpInKeluar = 0;
+    for (let i = startRow; i < rows.length; i += 1) {
+      const cols = rows[i] || [];
+      const ket = cell(cols, colIdx.keterangan);
+      const kat = cell(cols, colIdx.kategori);
+      if (!isCashTarikTunaiText(ket) && !isCashTarikTunaiText(kat) && !isCashTopUpFromDescription(ket)) {
+        continue;
+      }
+      const mVal = Math.abs(Math.round(parseIndonesianNumber(cell(cols, colIdx.nominalMasuk))));
+      const kVal = Math.abs(Math.round(parseIndonesianNumber(cell(cols, colIdx.nominalKeluar))));
+      if (mVal > 0 && kVal === 0) topUpInMasuk += 1;
+      else if (kVal > 0 && mVal === 0) topUpInKeluar += 1;
+    }
+    if (topUpInKeluar > 0 && topUpInMasuk === 0) {
+      invertTwoColCash = true;
+    }
+  }
+
+  for (let i = startRow; i < rows.length; i += 1) {
+    const cols = rows[i] || [];
+    const hasAnyValue = cols.some((c) => String(c ?? '').trim().length > 0);
+    if (!hasAnyValue) continue;
+
+    // Skip repeated header rows pasted mid-sheet.
+    const rowHeaderCheck = matchExpenseHeaderRow(cols);
+    if (rowHeaderCheck.hitCount >= 4) continue;
+
+    const rawNo = cell(cols, colIdx.no);
+    const rawTanggal = cell(cols, colIdx.tanggal);
+    const rawKodeNota = cell(cols, colIdx.kodeNota);
+    const rawKat = cell(cols, colIdx.kategori);
+    const rawKet = cell(cols, colIdx.keterangan);
+    const rawPen = cell(cols, colIdx.penerima);
+    const rawBanyaknya = cell(cols, colIdx.banyaknya);
+    const rawHargaSatuan = cell(cols, colIdx.hargaSatuan);
+    const rawCatatan = cell(cols, colIdx.catatan);
+
+    // Skip summary / total / saldo akhir footer rows.
+    if (
+      isSummaryOrFooterRow(rawNo) ||
+      isSummaryOrFooterRow(rawTanggal) ||
+      isSummaryOrFooterRow(rawKodeNota) ||
+      isSummaryOrFooterRow(rawKat) ||
+      isSummaryOrFooterRow(rawKet) ||
+      isSummaryOrFooterRow(rawPen)
+    ) {
+      continue;
+    }
+
+    const rawMasuk = colIdx.nominalMasuk >= 0 ? Math.abs(Math.round(parseIndonesianNumber(cell(cols, colIdx.nominalMasuk)))) : 0;
+    const rawKeluar = colIdx.nominalKeluar >= 0 ? Math.abs(Math.round(parseIndonesianNumber(cell(cols, colIdx.nominalKeluar)))) : 0;
+    const parsedMasuk = invertTwoColCash ? rawKeluar : rawMasuk;
+    const parsedKeluar = invertTwoColCash ? rawMasuk : rawKeluar;
+    const parsedNominal = colIdx.nominal >= 0 ? Math.abs(Math.round(parseIndonesianNumber(cell(cols, colIdx.nominal)))) : 0;
+    const parsedHargaSatuan =
+      colIdx.hargaSatuan >= 0 && rawHargaSatuan
+        ? Math.abs(Math.round(parseIndonesianNumber(rawHargaSatuan)))
+        : 0;
+    const qtyNum = parseQuantityFromBanyaknya(rawBanyaknya);
+
+    let nominal = parsedNominal;
+    let twoColIsTopUp = false;
+    if (target === 'CASH' && (colIdx.nominalMasuk >= 0 || colIdx.nominalKeluar >= 0)) {
+      if (parsedMasuk > 0 && parsedKeluar === 0) {
+        nominal = parsedMasuk;
+        twoColIsTopUp = true;
+      } else if (parsedKeluar > 0) {
+        nominal = parsedKeluar;
+        twoColIsTopUp = false;
+      } else if (parsedMasuk > 0) {
+        nominal = parsedMasuk;
+        twoColIsTopUp = true;
+      }
+    } else if (target === 'BEKASI' && nominal <= 0 && parsedHargaSatuan > 0) {
+      nominal = qtyNum > 0 ? Math.round(qtyNum * parsedHargaSatuan) : parsedHargaSatuan;
+    }
+
+    const parsedDate = ddmmyyyyToISO(rawTanggal);
+    if (parsedDate) {
+      lastTanggal = parsedDate;
+    }
+
+    const safeNominal = Number.isFinite(nominal) && nominal >= 0 ? nominal : 0;
+    const hasRealKeterangan = rawKet.length > 0 && rawKet !== '-';
+    const hasBanyaknya = rawBanyaknya.length > 0 && rawBanyaknya !== '-';
+
+    // For Cash: only rekap rows that actually have a real Keterangan and nominal > 0,
+    // so pre-numbered/dated/formula template rows (e.g., rows 1..1601) are never pulled.
+    if (target === 'CASH') {
+      if (!hasRealKeterangan || safeNominal <= 0) continue;
+    } else {
+      // Ignore completely empty/placeholder lines with no date, no description, and no amount.
+      if (!parsedDate && !hasRealKeterangan && !hasBanyaknya && !rawPen && safeNominal <= 0) continue;
+      // Ignore pre-numbered blank template rows (only NO / date filled, no keterangan & zero amount).
+      if (!hasRealKeterangan && !hasBanyaknya && safeNominal <= 0) continue;
+    }
+
+    const tanggal = parsedDate || lastTanggal || todayISO;
+    const noParsed = Number.parseInt(rawNo.replace(/[^0-9]/g, ''), 10);
+    const no = Number.isFinite(noParsed) && noParsed > 0 ? noParsed : out.length + 1;
+    const kodeNota = rawKodeNota || '-';
+
+    if (target === 'CASH') {
+      const katUpper = rawKat.trim().toUpperCase();
+      const katIsNeutral =
+        !katUpper ||
+        katUpper === '-' ||
+        katUpper === 'CASH' ||
+        katUpper === 'TUNAI';
+      const isTopUp =
+        twoColIsTopUp ||
+        isCashTarikTunaiText(rawKet) ||
+        isCashTopUpToken(rawKat) ||
+        ((colIdx.kategori === -1 || katIsNeutral) && isCashTopUpFromDescription(rawKet));
+      out.push({
+        id: `${idPrefix}-${no}-${i}`,
+        no,
+        tanggal,
+        kodeNota,
+        kategori: isTopUp ? 'SALDO' : '-',
+        tipe: isTopUp ? 'TAMBAH_SALDO' : 'KELUAR',
+        keterangan: rawKet || (isTopUp ? 'Tambah Saldo Cash' : 'Pengeluaran Cash'),
+        penerima: rawPen || '-',
+        nominal: safeNominal,
+        catatan: rawCatatan,
+      });
+      continue;
+    }
+
+    if (target === 'BEKASI') {
+      const rawEntry: ExpenseEntry = {
+        id: `${idPrefix}-${no}-${i}`,
+        no,
+        tanggal,
+        kodeNota,
+        kategori: normalizeBekasiCategory(rawKat),
+        keterangan: rawKet || 'Pengeluaran',
+        penerima: rawPen || '-',
+        nominal: safeNominal,
+        catatan: rawCatatan,
+      };
+      if (hasBanyaknya) {
+        rawEntry.banyaknya = rawBanyaknya;
+      } else if (colIdx.banyaknya === -1 && rawPen && rawPen !== '-' && !isBekasiCategoryToken(rawKet)) {
+        rawEntry.banyaknya = rawPen;
+      }
+      if (parsedHargaSatuan > 0) {
+        rawEntry.hargaSatuan = parsedHargaSatuan;
+      }
+      const entry = repairShiftedBekasiEntry(rawEntry);
+      out.push(entry);
+      continue;
+    }
+
+    out.push({
+      id: `${idPrefix}-${no}-${i}`,
+      no,
+      tanggal,
+      kodeNota,
+      kategori: rawKat || 'Operasional',
+      keterangan: rawKet || 'Pengeluaran',
+      penerima: rawPen || '-',
+      nominal: safeNominal,
+      catatan: rawCatatan,
+    });
+  }
+  const sortByNoAsc = (list: ExpenseEntry[]) =>
+    [...list].sort((a, b) => a.no - b.no || a.tanggal.localeCompare(b.tanggal));
+
+  if (target === 'CASH') {
+    const anyTarikWasTaggedKeluar = rows.slice(startRow).some((cols) => {
+      const ket = cell(cols, colIdx.keterangan);
+      const kat = cell(cols, colIdx.kategori);
+      return isCashTarikTunaiText(ket) && isCashExplicitExpenseText(kat);
+    });
+    if (anyTarikWasTaggedKeluar) {
+      return sortByNoAsc(
+        out.map((e) => {
+          const isLegitTopUp =
+            isCashTarikTunaiText(e.keterangan) || isCashTopUpFromDescription(e.keterangan);
+          if (e.tipe === 'TAMBAH_SALDO' && !isLegitTopUp) {
+            return { ...e, tipe: 'KELUAR' as const, kategori: '-' };
+          }
+          return e;
+        })
+      );
+    }
+    return sortByNoAsc(repairCashExpenseEntries(out));
+  }
+  return sortByNoAsc(out);
+}
+
+export interface CashBalanceSummary {
+  totalTambahSaldo: number;
+  totalPengeluaran: number;
+  sisaSaldo: number;
+  countTambahSaldo: number;
+  countPengeluaran: number;
+}
+
+export function computeCashBalanceSummary(entries: ExpenseEntry[]): CashBalanceSummary {
+  let totalTambahSaldo = 0;
+  let totalPengeluaran = 0;
+  let countTambahSaldo = 0;
+  let countPengeluaran = 0;
+  for (const e of entries) {
+    const rawAmt = Number(e.nominal);
+    const amt = Number.isFinite(rawAmt) && rawAmt > 0 ? rawAmt : 0;
+    if (isCashTopUp(e)) {
+      totalTambahSaldo += amt;
+      countTambahSaldo += 1;
+    } else {
+      totalPengeluaran += amt;
+      countPengeluaran += 1;
+    }
+  }
+  return {
+    totalTambahSaldo,
+    totalPengeluaran,
+    sisaSaldo: totalTambahSaldo - totalPengeluaran,
+    countTambahSaldo,
+    countPengeluaran,
+  };
+}
+
+export interface BekasiExpenseSummary {
+  totalPengeluaran: number;
+  totalCash: number;
+  totalTransfer: number;
+  countCash: number;
+  countTransfer: number;
+}
+
+export function computeBekasiSummary(entries: ExpenseEntry[]): BekasiExpenseSummary {
+  let totalCash = 0;
+  let totalTransfer = 0;
+  let countCash = 0;
+  let countTransfer = 0;
+  for (const e of entries) {
+    if (normalizeBekasiCategory(e.kategori) === 'TRANSFER') {
+      totalTransfer += e.nominal;
+      countTransfer += 1;
+    } else {
+      totalCash += e.nominal;
+      countCash += 1;
+    }
+  }
+  return {
+    totalPengeluaran: totalCash + totalTransfer,
+    totalCash,
+    totalTransfer,
+    countCash,
+    countTransfer,
+  };
+}
+
 export function sumExpenses(entries: ExpenseEntry[]): number {
-  return entries.reduce((s, e) => s + e.nominal, 0);
+  return entries.reduce((s, e) => (isCashTopUp(e) ? s : s + e.nominal), 0);
 }
 
 /**
@@ -640,6 +1434,7 @@ export function computeMonthlyFinancialReport(state: LedgerState): MonthlyFinanc
   }
 
   for (const e of state.pengeluaranCash) {
+    if (isCashTopUp(e)) continue;
     const r = ensure(e.tanggal);
     if (r) r.pengeluaranCash += e.nominal;
   }
@@ -704,6 +1499,141 @@ export function computeMonthlyFinancialReport(state: LedgerState): MonthlyFinanc
   };
 }
 
+export type KasMasukSourceKey = 'LM' | 'SILVER' | 'MASAK' | 'OP';
+
+export interface KasMasukDetailItem {
+  id: string;
+  tanggal: string;
+  source: KasMasukSourceKey;
+  sourceLabel: string;
+  kode: string;
+  keterangan: string;
+  pihak: string;
+  nominal: number;
+}
+
+export interface KasMasukSourceSummary {
+  key: KasMasukSourceKey;
+  label: string;
+  count: number;
+  total: number;
+  percent: number;
+}
+
+export interface KasMasukBreakdown {
+  items: KasMasukDetailItem[];
+  bySource: KasMasukSourceSummary[];
+  totalNominal: number;
+  totalCount: number;
+}
+
+/**
+ * Extracts itemized cash inflows (Kas Masuk / Pendapatan) matching computeMonthlyFinancialReport.
+ */
+export function computeKasMasukDetails(state: LedgerState): KasMasukBreakdown {
+  const validDate = (d: string | undefined) => Boolean(d && d.length >= 7);
+  const items: KasMasukDetailItem[] = [];
+
+  for (const s of state.stockLM) {
+    if (s.status !== 'TERJUAL') continue;
+    const tanggal = s.tanggalJual || s.tanggalBeli;
+    const nominal = s.nominalJual || 0;
+    if (!validDate(tanggal) || nominal <= 0) continue;
+    const beratLabel = s.beratGram > 0 ? `${s.beratGram}g` : '';
+    const detailParts = [s.brand, beratLabel, s.tahunSeri].filter(Boolean).join(' ');
+    items.push({
+      id: `km-lm-${s.id}`,
+      tanggal,
+      source: 'LM',
+      sourceLabel: 'Stock LM',
+      kode: s.kode || '-',
+      keterangan: detailParts ? `Penjualan ${detailParts}` : 'Penjualan Stock LM',
+      pihak: s.namaPembeli || s.nomorNotaJual || '-',
+      nominal,
+    });
+  }
+
+  for (const s of state.stockSilver) {
+    if (s.status !== 'TERJUAL') continue;
+    const tanggal = s.tanggalJual || s.tanggalBeli;
+    const nominal = s.nominalJual || 0;
+    if (!validDate(tanggal) || nominal <= 0) continue;
+    const beratLabel = s.beratGram > 0 ? `${s.beratGram}g` : '';
+    const detailParts = [s.brand, beratLabel, s.tahunSeri].filter(Boolean).join(' ');
+    items.push({
+      id: `km-silver-${s.id}`,
+      tanggal,
+      source: 'SILVER',
+      sourceLabel: 'Silver King',
+      kode: s.kode || '-',
+      keterangan: detailParts ? `Penjualan ${detailParts}` : 'Penjualan Silver King',
+      pihak: s.namaPembeli || s.nomorNotaJual || '-',
+      nominal,
+    });
+  }
+
+  for (const c of state.catatanMasak) {
+    if (!validDate(c.tanggal) || c.totalPenjualan <= 0) continue;
+    const hasilLabel = c.beratHasil24k > 0 ? ` (${c.beratHasil24k}g 24K)` : '';
+    items.push({
+      id: `km-masak-${c.id}`,
+      tanggal: c.tanggal,
+      source: 'MASAK',
+      sourceLabel: 'Catatan Masak',
+      kode: c.kodeMasak ? `Batch ${c.kodeMasak}` : '-',
+      keterangan: `Penjualan hasil masak${hasilLabel}${c.keterangan ? ` · ${c.keterangan}` : ''}`,
+      pihak: c.pembeli || '-',
+      nominal: c.totalPenjualan,
+    });
+  }
+
+  for (const p of state.purchases) {
+    if (!validDate(p.tanggal) || p.nominalJualOP <= 0) continue;
+    const info = [p.kategori, p.kadar, p.beratBersih > 0 ? `${p.beratBersih}g` : '']
+      .filter(Boolean)
+      .join(' · ');
+    items.push({
+      id: `km-op-${p.id}`,
+      tanggal: p.tanggal,
+      source: 'OP',
+      sourceLabel: 'Jual O:P (Sheet 1)',
+      kode: p.kode || '-',
+      keterangan: info ? `Jual O:P (${info})` : 'Penjualan O:P (Sheet 1)',
+      pihak: p.namaRekening || p.kodeMasak || '-',
+      nominal: p.nominalJualOP,
+    });
+  }
+
+  items.sort((a, b) => b.tanggal.localeCompare(a.tanggal) || b.nominal - a.nominal);
+
+  const totalNominal = items.reduce((s, it) => s + it.nominal, 0);
+  const meta: Array<{ key: KasMasukSourceKey; label: string }> = [
+    { key: 'LM', label: 'Stock LM' },
+    { key: 'SILVER', label: 'Silver King' },
+    { key: 'MASAK', label: 'Catatan Masak' },
+    { key: 'OP', label: 'Jual O:P (Sheet 1)' },
+  ];
+
+  const bySource: KasMasukSourceSummary[] = meta.map((m) => {
+    const group = items.filter((it) => it.source === m.key);
+    const total = group.reduce((s, it) => s + it.nominal, 0);
+    return {
+      key: m.key,
+      label: m.label,
+      count: group.length,
+      total,
+      percent: totalNominal > 0 ? (total / totalNominal) * 100 : 0,
+    };
+  });
+
+  return {
+    items,
+    bySource,
+    totalNominal,
+    totalCount: items.length,
+  };
+}
+
 /**
  * Parses Sheet 3 CSV (CATATAN MASAK).
  */
@@ -755,6 +1685,158 @@ export function parseCSVToCatatanMasak(csvText: string): CatatanMasak[] {
 }
 
 /**
+ * Resolves Stock LM / Silver King sale status and buyer name from flexible spreadsheet text.
+ * Handles values like "TERJUAL", "TERJUAL KE TOTON", "SOLD", "LAKU", "DIJUAL", or buyer names
+ * placed directly inside the STATUS cell or left with a stale "TERSEDIA" status.
+ */
+export function resolveStockStatusAndBuyer(params: {
+  rawStatus?: string;
+  rawBuyer?: string;
+  tanggalJual?: string;
+  hargaJualPerGram?: number;
+  nominalJual?: number;
+}): { status: 'TERSEDIA' | 'TERJUAL'; namaPembeli?: string } {
+  const statusClean = String(params.rawStatus || '').trim();
+  const statusUpper = statusClean.toUpperCase();
+  const buyerClean = String(params.rawBuyer || '').trim();
+  const buyerUpper = buyerClean.toUpperCase();
+
+  const isNonBuyerToken = (upper: string) =>
+    !upper ||
+    upper === '-' ||
+    upper === 'N/A' ||
+    upper === 'NONE' ||
+    upper === 'KOSONG' ||
+    upper === 'BELUM' ||
+    upper === 'TIDAK' ||
+    upper === 'NO' ||
+    upper === 'STOK' ||
+    upper === 'STOCK' ||
+    upper === 'STOK TOKO' ||
+    upper === 'GUDANG' ||
+    upper === 'ETALASE' ||
+    upper === 'DISPLAY' ||
+    upper === 'ON HAND' ||
+    upper === 'MASIH ADA' ||
+    /^(TERSEDIA|READY|ADA|AVAILABLE|UNSOLD|BELUM\s*(?:TERJUAL|LAKU|DIJUAL)|OPEN|HOLD)\b/.test(upper);
+
+  const isSoldKeyword = /\b(TERJUAL|DIJUAL|JUAL|SOLD(\s*OUT)?|LAKU|KELUAR|HABIS|LUNAS|CLOSING|DEAL)\b/.test(
+    statusUpper
+  ) || /^(DONE|OUT|YES)$/.test(statusUpper);
+
+  const buyerHasSoldKeyword = /\b(TERJUAL|DIJUAL|SOLD(\s*OUT)?|LAKU)\b/.test(buyerUpper);
+
+  const isAvailableKeyword =
+    !statusUpper ||
+    statusUpper === '-' ||
+    /^(TERSEDIA|READY|STOK|STOCK|ADA|BELUM(\s*(?:TERJUAL|LAKU|DIJUAL))?|AVAILABLE|UNSOLD|ON\s*HAND|MASIH\s*ADA|TIDAK|NO|OPEN|HOLD|SIMPAN|GUDANG|ETALASE|DISPLAY)\b/.test(
+      statusUpper
+    );
+
+  const stripSoldPrefix = (raw: string): string => {
+    const m = raw.match(/(?:TERJUAL|DIJUAL|JUAL|SOLD(?:\s*OUT)?|LAKU|KELUAR)\s*(?:KE|TO|BY|:|-|\()\s*([^)]+)/i);
+    if (m && m[1]) {
+      const candidate = m[1].trim().replace(/^[-:\s]+|[-:\s]+$/g, '');
+      if (candidate && !isNonBuyerToken(candidate.toUpperCase())) return candidate;
+    }
+    return '';
+  };
+
+  let extractedBuyer = '';
+  if (buyerClean && !isNonBuyerToken(buyerUpper)) {
+    const stripped = stripSoldPrefix(buyerClean);
+    if (stripped) {
+      extractedBuyer = stripped;
+    } else if (!buyerHasSoldKeyword) {
+      extractedBuyer = buyerClean;
+    }
+  }
+
+  if (!extractedBuyer && isSoldKeyword) {
+    extractedBuyer = stripSoldPrefix(statusClean);
+  } else if (!extractedBuyer && !isAvailableKeyword && !isSoldKeyword && statusClean.length >= 2) {
+    // e.g. user typed buyer name ("TOTON" / "SAID") directly into the STATUS cell
+    extractedBuyer = statusClean;
+  }
+
+  const hasSaleData =
+    Boolean(params.tanggalJual) ||
+    (typeof params.nominalJual === 'number' && params.nominalJual > 0) ||
+    (typeof params.hargaJualPerGram === 'number' && params.hargaJualPerGram > 0);
+
+  const isSold =
+    isSoldKeyword ||
+    buyerHasSoldKeyword ||
+    Boolean(extractedBuyer) ||
+    hasSaleData ||
+    (!isAvailableKeyword && statusClean.length > 0);
+  return {
+    status: isSold ? 'TERJUAL' : 'TERSEDIA',
+    namaPembeli: extractedBuyer || undefined,
+  };
+}
+
+/**
+ * Normalizes an existing StockItem (from localStorage, Firestore, or spreadsheet pull)
+ * so status, buyer, hargaJualPerGram, nominalJual, and laba stay consistent.
+ */
+export function repairStockItem(item: StockItem): StockItem {
+  const berat = Number.isFinite(item.beratGram) && item.beratGram > 0 ? item.beratGram : 0;
+  const rawHJ =
+    typeof item.hargaJualPerGram === 'number' && Number.isFinite(item.hargaJualPerGram) && item.hargaJualPerGram > 0
+      ? Math.round(item.hargaJualPerGram)
+      : undefined;
+  const rawNJ =
+    typeof item.nominalJual === 'number' && Number.isFinite(item.nominalJual) && item.nominalJual > 0
+      ? Math.round(item.nominalJual)
+      : undefined;
+
+  const { status, namaPembeli } = resolveStockStatusAndBuyer({
+    rawStatus: item.status,
+    rawBuyer: item.namaPembeli,
+    tanggalJual: item.tanggalJual,
+    hargaJualPerGram: rawHJ,
+    nominalJual: rawNJ,
+  });
+
+  let hargaJualPerGram = rawHJ;
+  let nominalJual = rawNJ;
+  if (berat > 0) {
+    if (nominalJual === undefined && hargaJualPerGram !== undefined) {
+      nominalJual = Math.round(berat * hargaJualPerGram);
+    } else if (hargaJualPerGram === undefined && nominalJual !== undefined) {
+      hargaJualPerGram = Math.round(nominalJual / berat);
+    }
+  }
+
+  const laba =
+    typeof item.laba === 'number' && Number.isFinite(item.laba)
+      ? Math.round(item.laba)
+      : status === 'TERJUAL' && nominalJual !== undefined
+      ? nominalJual - (item.nominalBeli || 0)
+      : item.laba;
+
+  if (
+    item.status === status &&
+    item.namaPembeli === namaPembeli &&
+    item.hargaJualPerGram === hargaJualPerGram &&
+    item.nominalJual === nominalJual &&
+    item.laba === laba
+  ) {
+    return item;
+  }
+
+  return {
+    ...item,
+    status,
+    namaPembeli,
+    hargaJualPerGram,
+    nominalJual,
+    laba,
+  };
+}
+
+/**
  * Parses Sheet 4/5 CSV (STOCK LM / STOCK SILVER KING).
  */
 export function parseCSVToStockItems(csvText: string, kind: StockKind): StockItem[] {
@@ -776,17 +1858,30 @@ export function parseCSVToStockItems(csvText: string, kind: StockKind): StockIte
       : beratGram > 0
       ? Math.round(nominalBeli / beratGram)
       : nominalBeli;
-    const rawStatus = (cols[10] || 'TERSEDIA').toUpperCase();
-    const status = rawStatus.includes('TERJUAL') ? 'TERJUAL' : 'TERSEDIA';
     const tanggalJual = ddmmyyyyToISO(cols[11] || '') || undefined;
-    const hargaJualPerGram = cols[12] ? parseIndonesianNumber(cols[12]) : undefined;
+    const rawHJ = cols[12] ? Math.round(parseIndonesianNumber(cols[12])) : 0;
+    const rawNJ = cols[13] ? Math.round(parseIndonesianNumber(cols[13])) : 0;
+    const hargaJualInit = rawHJ > 0 ? rawHJ : undefined;
+    const nominalJualInit = rawNJ > 0 ? rawNJ : undefined;
+    const { status, namaPembeli } = resolveStockStatusAndBuyer({
+      rawStatus: cols[10],
+      rawBuyer: cols[14],
+      tanggalJual,
+      hargaJualPerGram: hargaJualInit,
+      nominalJual: nominalJualInit,
+    });
     const nominalJual =
-      cols[13]
-        ? parseIndonesianNumber(cols[13])
-        : status === 'TERJUAL' && hargaJualPerGram
-        ? Math.round(beratGram * hargaJualPerGram)
+      nominalJualInit !== undefined
+        ? nominalJualInit
+        : status === 'TERJUAL' && hargaJualInit !== undefined && beratGram > 0
+        ? Math.round(beratGram * hargaJualInit)
         : undefined;
-    const namaPembeli = cols[14] || undefined;
+    const hargaJualPerGram =
+      hargaJualInit !== undefined
+        ? hargaJualInit
+        : nominalJual !== undefined && beratGram > 0
+        ? Math.round(nominalJual / beratGram)
+        : undefined;
     const laba =
       cols[15]
         ? parseIndonesianNumber(cols[15])
@@ -823,32 +1918,21 @@ export function parseCSVToStockItems(csvText: string, kind: StockKind): StockIte
 /**
  * Parses Sheet 6/7 CSV (PENGELUARAN CASH / PENGELUARAN BEKASI).
  */
-export function parseCSVToExpenses(csvText: string): ExpenseEntry[] {
-  const lines = csvText.split(/\r?\n/);
-  const result: ExpenseEntry[] = [];
-
-  for (let i = 1; i < lines.length; i += 1) {
-    const line = lines[i].trim();
-    if (!line) continue;
-    const cols = parseCSVLine(line);
-    const tanggal = ddmmyyyyToISO(cols[1] || '');
-    const nominal = parseIndonesianNumber(cols[6]);
-    if (!tanggal && !cols[4] && nominal <= 0) continue;
-
-    const no = Number.parseInt(cols[0] || '', 10) || result.length + 1;
-    result.push({
-      id: `imp-ex-${Date.now()}-${no}`,
-      no,
-      tanggal: tanggal || new Date().toISOString().slice(0, 10),
-      kodeNota: cols[2] || '-',
-      kategori: cols[3] || 'Operasional',
-      keterangan: cols[4] || 'Pengeluaran',
-      penerima: cols[5] || '-',
-      nominal,
-      catatan: cols[7] || '',
-    });
-  }
-  return result;
+export function parseCSVToExpenses(
+  csvText: string,
+  target?: 'CASH' | 'BEKASI'
+): ExpenseEntry[] {
+  const rows = csvText
+    .split(/\r?\n/)
+    .map((line) => (line.trim() ? parseCSVLine(line) : []));
+  const stamp = Date.now();
+  const prefix =
+    target === 'CASH'
+      ? `imp-cash-${stamp}`
+      : target === 'BEKASI'
+      ? `imp-bekasi-${stamp}`
+      : `imp-ex-${stamp}`;
+  return parseExpenseSheetRows(rows, target, prefix);
 }
 
 /**

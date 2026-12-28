@@ -88,17 +88,64 @@ export function parseIndonesianNumber(raw: string | number | undefined | null): 
   return Number.isFinite(num) ? num : 0;
 }
 
+const MONTH_NAME_MAP: Record<string, string> = {
+  jan: '01', januari: '01', january: '01',
+  feb: '02', februari: '02', february: '02',
+  mar: '03', maret: '03', march: '03',
+  apr: '04', april: '04',
+  mei: '05', may: '05',
+  jun: '06', juni: '06', june: '06',
+  jul: '07', juli: '07', july: '07',
+  agu: '08', ags: '08', agustus: '08', aug: '08', august: '08',
+  sep: '09', sept: '09', september: '09',
+  okt: '10', oktober: '10', oct: '10', october: '10',
+  nov: '11', november: '11',
+  des: '12', desember: '12', dec: '12', december: '12',
+};
+
 /**
- * Converts DD/MM/YYYY to YYYY-MM-DD (ISO date).
+ * Converts common Indonesian / Google Sheets date strings to YYYY-MM-DD (ISO date).
  */
 export function ddmmyyyyToISO(raw: string): string {
-  const trimmed = raw.trim();
+  const trimmed = String(raw || '')
+    .trim()
+    .replace(/\s+\d{1,2}:\d{2}(?::\d{2})?(?:\s*[APap][Mm])?$/, '');
   if (!trimmed) return '';
   if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
-  const match = trimmed.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
-  if (!match) return '';
-  const [, d, m, y] = match;
-  return `${y}-${m.padStart(2, '0')}-${d.padStart(2, '0')}`;
+
+  const ymdSlash = trimmed.match(/^(\d{4})[/.](\d{1,2})[/.](\d{1,2})$/);
+  if (ymdSlash) {
+    const [, y, m, d] = ymdSlash;
+    const mo = Number.parseInt(m, 10);
+    const da = Number.parseInt(d, 10);
+    if (mo >= 1 && mo <= 12 && da >= 1 && da <= 31) {
+      return `${y}-${m.padStart(2, '0')}-${d.padStart(2, '0')}`;
+    }
+  }
+
+  const dmy = trimmed.match(/^(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{2,4})$/);
+  if (dmy) {
+    const [, d, m, yRaw] = dmy;
+    const y = yRaw.length === 2 ? `20${yRaw}` : yRaw;
+    const mo = Number.parseInt(m, 10);
+    const da = Number.parseInt(d, 10);
+    if (mo >= 1 && mo <= 12 && da >= 1 && da <= 31) {
+      return `${y}-${m.padStart(2, '0')}-${d.padStart(2, '0')}`;
+    }
+  }
+
+  const named = trimmed.match(/^(\d{1,2})[\s\-/.]+([a-zA-Z]+)[\s\-/.,]+(\d{2,4})$/);
+  if (named) {
+    const [, d, mName, yRaw] = named;
+    const m = MONTH_NAME_MAP[mName.toLowerCase()];
+    const da = Number.parseInt(d, 10);
+    if (m && da >= 1 && da <= 31) {
+      const y = yRaw.length === 2 ? `20${yRaw}` : yRaw;
+      return `${y}-${m}-${d.padStart(2, '0')}`;
+    }
+  }
+
+  return '';
 }
 
 /**

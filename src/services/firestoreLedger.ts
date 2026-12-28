@@ -2,12 +2,17 @@ import {
   collection,
   deleteDoc,
   doc,
+  documentId,
   getDoc,
   getDocs,
   limit,
+  orderBy,
   query,
+  QueryDocumentSnapshot,
+  QuerySnapshot,
   serverTimestamp,
   setDoc,
+  startAfter,
   Timestamp,
   where,
   writeBatch,
@@ -107,10 +112,15 @@ function toCatatanPayload(uid: string, c: CatatanMasak, existingCreatedAt?: Time
   };
 }
 
-function toStockPayload(uid: string, s: StockItem, existingCreatedAt?: Timestamp) {
+function toStockPayload(
+  uid: string,
+  s: StockItem,
+  expectedKind: StockKind,
+  existingCreatedAt?: Timestamp
+) {
   const payload: Record<string, unknown> = {
     ownerId: uid,
-    kind: s.kind,
+    kind: expectedKind,
     no: nonNegInt(s.no),
     tanggalBeli: str(s.tanggalBeli, 20),
     kode: str(s.kode, 80),
@@ -137,7 +147,7 @@ function toStockPayload(uid: string, s: StockItem, existingCreatedAt?: Timestamp
 }
 
 function toExpensePayload(uid: string, e: ExpenseEntry, existingCreatedAt?: Timestamp) {
-  return {
+  const payload: Record<string, unknown> = {
     ownerId: uid,
     no: nonNegInt(e.no),
     tanggal: str(e.tanggal, 20),
@@ -150,6 +160,16 @@ function toExpensePayload(uid: string, e: ExpenseEntry, existingCreatedAt?: Time
     createdAt: existingCreatedAt ?? serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
+  if (e.tipe === 'TAMBAH_SALDO' || e.tipe === 'KELUAR') {
+    payload.tipe = e.tipe;
+  }
+  if (typeof e.banyaknya === 'string' && e.banyaknya.trim().length > 0 && e.banyaknya.trim() !== '-') {
+    payload.banyaknya = str(e.banyaknya.trim(), 80);
+  }
+  if (typeof e.hargaSatuan === 'number' && Number.isFinite(e.hargaSatuan) && e.hargaSatuan >= 0) {
+    payload.hargaSatuan = nonNegNum(e.hargaSatuan);
+  }
+  return payload;
 }
 
 export async function saveUserProfile(user: User): Promise<void> {
@@ -180,16 +200,29 @@ export async function saveLedgerSettings(
   try {
     const ref = doc(db, 'users', uid, 'meta', 'settings');
     const snap = await getDoc(ref);
+    const existingData = snap.exists() ? snap.data() : null;
+    const existingCreatedAt =
+      existingData?.createdAt instanceof Timestamp ? existingData.createdAt : undefined;
     const payload: Record<string, unknown> = {
       ownerId: uid,
       hargaEmas24kPerGram: nonNegNum(config.hargaEmas24kPerGram),
       biayaMasakPerGram: nonNegNum(config.biayaMasakPerGram),
       susutMasakPersen: Math.min(100, nonNegNum(config.susutMasakPersen)),
-      createdAt: snap.exists() ? snap.data().createdAt : serverTimestamp(),
+      createdAt: existingCreatedAt ?? serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
-    if (linked?.spreadsheetId) payload.linkedSpreadsheetId = str(linked.spreadsheetId, 200);
-    if (linked?.title) payload.linkedSpreadsheetTitle = str(linked.title, 240);
+    const spreadsheetId =
+      linked?.spreadsheetId ??
+      (typeof existingData?.linkedSpreadsheetId === 'string'
+        ? existingData.linkedSpreadsheetId
+        : '');
+    const title =
+      linked?.title ??
+      (typeof existingData?.linkedSpreadsheetTitle === 'string'
+        ? existingData.linkedSpreadsheetTitle
+        : '');
+    if (spreadsheetId) payload.linkedSpreadsheetId = str(spreadsheetId, 200);
+    if (title) payload.linkedSpreadsheetTitle = str(title, 240);
     await setDoc(ref, payload);
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
@@ -203,43 +236,40 @@ export async function loadLedgerFromFirestore(uid: string): Promise<{
 }> {
   const basePath = `users/${uid}`;
   try {
-    const colQuery = (name: string) =>
-      query(collection(db, 'users', uid, name), where('ownerId', '==', uid), limit(500));
-
     const [
       settingsSnap,
-      purchasesSnap,
-      catatanSnap,
-      lmSnap,
-      silverSnap,
-      cashSnap,
-      bekasiSnap,
+      purchaseDocs,
+      catatanDocs,
+      lmDocs,
+      silverDocs,
+      cashDocs,
+      bekasiDocs,
     ] = await Promise.all([
       getDoc(doc(db, 'users', uid, 'meta', 'settings')),
-      getDocs(colQuery('purchases')),
-      getDocs(colQuery('catatanMasak')),
-      getDocs(colQuery('stockLM')),
-      getDocs(colQuery('stockSilver')),
-      getDocs(colQuery('pengeluaranCash')),
-      getDocs(colQuery('pengeluaranBekasi')),
+      fetchAllUserCollectionDocs(uid, 'purchases'),
+      fetchAllUserCollectionDocs(uid, 'catatanMasak'),
+      fetchAllUserCollectionDocs(uid, 'stockLM'),
+      fetchAllUserCollectionDocs(uid, 'stockSilver'),
+      fetchAllUserCollectionDocs(uid, 'pengeluaranCash'),
+      fetchAllUserCollectionDocs(uid, 'pengeluaranBekasi'),
     ]);
 
-    const purchases = purchasesSnap.docs
+    const purchases = purchaseDocs
       .map((d) => ({ ...(d.data() as GoldPurchase), id: d.id }))
       .sort((a, b) => a.no - b.no);
-    const catatanMasak = catatanSnap.docs
+    const catatanMasak = catatanDocs
       .map((d) => ({ ...(d.data() as CatatanMasak), id: d.id }))
       .sort((a, b) => a.no - b.no);
-    const stockLM = lmSnap.docs
+    const stockLM = lmDocs
       .map((d) => ({ ...(d.data() as StockItem), id: d.id }))
       .sort((a, b) => a.no - b.no);
-    const stockSilver = silverSnap.docs
+    const stockSilver = silverDocs
       .map((d) => ({ ...(d.data() as StockItem), id: d.id }))
       .sort((a, b) => a.no - b.no);
-    const pengeluaranCash = cashSnap.docs
+    const pengeluaranCash = cashDocs
       .map((d) => ({ ...(d.data() as ExpenseEntry), id: d.id }))
       .sort((a, b) => a.no - b.no);
-    const pengeluaranBekasi = bekasiSnap.docs
+    const pengeluaranBekasi = bekasiDocs
       .map((d) => ({ ...(d.data() as ExpenseEntry), id: d.id }))
       .sort((a, b) => a.no - b.no);
 
@@ -282,16 +312,98 @@ export async function loadLedgerFromFirestore(uid: string): Promise<{
   }
 }
 
-async function commitBatchedWrites(
-  ops: Array<{ col: string; id: string; data: Record<string, unknown> }>,
-  uid: string
-): Promise<void> {
+async function fetchAllUserCollectionDocs(
+  uid: string,
+  colName: string,
+  maxPages = 10
+): Promise<QueryDocumentSnapshot[]> {
+  const PAGE_SIZE = 500;
+  const colRef = collection(db, 'users', uid, colName);
+  const allDocs: QueryDocumentSnapshot[] = [];
+  let cursor: QueryDocumentSnapshot | null = null;
+
+  for (let page = 0; page < maxPages; page += 1) {
+    const snap: QuerySnapshot = cursor
+      ? await getDocs(
+          query(
+            colRef,
+            where('ownerId', '==', uid),
+            orderBy(documentId()),
+            startAfter(cursor),
+            limit(PAGE_SIZE)
+          )
+        )
+      : await getDocs(
+          query(
+            colRef,
+            where('ownerId', '==', uid),
+            orderBy(documentId()),
+            limit(PAGE_SIZE)
+          )
+        );
+    allDocs.push(...snap.docs);
+    if (snap.docs.length < PAGE_SIZE) break;
+    cursor = snap.docs[snap.docs.length - 1];
+  }
+  return allDocs;
+}
+
+async function loadExistingCreatedAtMap(
+  uid: string,
+  colName: string
+): Promise<Map<string, Timestamp>> {
+  const docs = await fetchAllUserCollectionDocs(uid, colName);
+  const map = new Map<string, Timestamp>();
+  for (const d of docs) {
+    const created = d.data().createdAt;
+    if (created instanceof Timestamp) {
+      map.set(d.id, created);
+    }
+  }
+  return map;
+}
+
+async function commitCollectionBatch(
+  uid: string,
+  colName: string,
+  ops: Array<{ id: string; data: Record<string, unknown> }>
+): Promise<number> {
+  if (ops.length === 0) return 0;
+  // Deduplicate by document ID so a single batch never writes the same doc twice.
+  const deduped = new Map<string, { id: string; data: Record<string, unknown> }>();
+  for (const op of ops) {
+    const docId = safeId(op.id);
+    deduped.set(docId, { id: docId, data: op.data });
+  }
+  const uniqueOps = Array.from(deduped.values());
   const CHUNK_SIZE = 400;
-  for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
+  for (let i = 0; i < uniqueOps.length; i += CHUNK_SIZE) {
     const batch = writeBatch(db);
-    const slice = ops.slice(i, i + CHUNK_SIZE);
+    const slice = uniqueOps.slice(i, i + CHUNK_SIZE);
     for (const op of slice) {
-      batch.set(doc(db, 'users', uid, op.col, safeId(op.id)), op.data);
+      batch.set(doc(db, 'users', uid, colName, op.id), op.data);
+    }
+    await batch.commit();
+  }
+  return uniqueOps.length;
+}
+
+async function deleteStaleCollectionDocs(
+  uid: string,
+  colName: string,
+  existingIds: Iterable<string>,
+  keptIds: Set<string>
+): Promise<void> {
+  const staleIds: string[] = [];
+  for (const id of existingIds) {
+    if (!keptIds.has(id)) staleIds.push(id);
+  }
+  if (staleIds.length === 0) return;
+  const CHUNK_SIZE = 400;
+  for (let i = 0; i < staleIds.length; i += CHUNK_SIZE) {
+    const batch = writeBatch(db);
+    for (const id of staleIds.slice(i, i + CHUNK_SIZE)) {
+      batch.delete(doc(db, 'users', uid, colName, id));
     }
     await batch.commit();
   }
@@ -300,59 +412,115 @@ async function commitBatchedWrites(
 export async function uploadFullLedgerToFirestore(
   uid: string,
   state: LedgerState,
-  linked?: { spreadsheetId: string; title: string } | null
+  linked?: { spreadsheetId: string; title: string } | null,
+  options?: { pruneCollections?: string[] }
 ): Promise<number> {
-  const path = `users/${uid}`;
+  let currentPath = `users/${uid}/meta/settings`;
   try {
     await saveLedgerSettings(uid, state.asumsiConfig, linked);
-    const ops: Array<{ col: string; id: string; data: Record<string, unknown> }> = [
-      ...state.purchases.map((p) => ({
+
+    // Fetch ALL existing createdAt timestamps (paginated) so updates preserve immutable createdAt.
+    currentPath = `users/${uid}/purchases`;
+    const [
+      existingPurchases,
+      existingCatatan,
+      existingLM,
+      existingSilver,
+      existingCash,
+      existingBekasi,
+    ] = await Promise.all([
+      loadExistingCreatedAtMap(uid, 'purchases'),
+      loadExistingCreatedAtMap(uid, 'catatanMasak'),
+      loadExistingCreatedAtMap(uid, 'stockLM'),
+      loadExistingCreatedAtMap(uid, 'stockSilver'),
+      loadExistingCreatedAtMap(uid, 'pengeluaranCash'),
+      loadExistingCreatedAtMap(uid, 'pengeluaranBekasi'),
+    ]);
+
+    const collections: Array<{
+      col: string;
+      existing: Map<string, Timestamp>;
+      ops: Array<{ id: string; data: Record<string, unknown> }>;
+    }> = [
+      {
         col: 'purchases',
-        id: p.id,
-        data: toPurchasePayload(uid, p),
-      })),
-      ...state.catatanMasak.map((c) => ({
+        existing: existingPurchases,
+        ops: state.purchases.map((p) => {
+          const docId = safeId(p.id);
+          return { id: docId, data: toPurchasePayload(uid, p, existingPurchases.get(docId)) };
+        }),
+      },
+      {
         col: 'catatanMasak',
-        id: c.id,
-        data: toCatatanPayload(uid, c),
-      })),
-      ...state.stockLM.map((s) => ({
+        existing: existingCatatan,
+        ops: state.catatanMasak.map((c) => {
+          const docId = safeId(c.id);
+          return { id: docId, data: toCatatanPayload(uid, c, existingCatatan.get(docId)) };
+        }),
+      },
+      {
         col: 'stockLM',
-        id: s.id,
-        data: toStockPayload(uid, s),
-      })),
-      ...state.stockSilver.map((s) => ({
+        existing: existingLM,
+        ops: state.stockLM.map((s) => {
+          const docId = safeId(s.id);
+          return { id: docId, data: toStockPayload(uid, s, 'LM', existingLM.get(docId)) };
+        }),
+      },
+      {
         col: 'stockSilver',
-        id: s.id,
-        data: toStockPayload(uid, s),
-      })),
-      ...state.pengeluaranCash.map((e) => ({
+        existing: existingSilver,
+        ops: state.stockSilver.map((s) => {
+          const docId = safeId(s.id);
+          return { id: docId, data: toStockPayload(uid, s, 'SILVER', existingSilver.get(docId)) };
+        }),
+      },
+      {
         col: 'pengeluaranCash',
-        id: e.id,
-        data: toExpensePayload(uid, e),
-      })),
-      ...state.pengeluaranBekasi.map((e) => ({
+        existing: existingCash,
+        ops: state.pengeluaranCash.map((e) => {
+          const docId = safeId(e.id);
+          return { id: docId, data: toExpensePayload(uid, e, existingCash.get(docId)) };
+        }),
+      },
+      {
         col: 'pengeluaranBekasi',
-        id: e.id,
-        data: toExpensePayload(uid, e),
-      })),
+        existing: existingBekasi,
+        ops: state.pengeluaranBekasi.map((e) => {
+          const docId = safeId(e.id);
+          return { id: docId, data: toExpensePayload(uid, e, existingBekasi.get(docId)) };
+        }),
+      },
     ];
-    await commitBatchedWrites(ops, uid);
-    return ops.length;
+
+    const pruneSet = new Set(options?.pruneCollections || []);
+    let totalWritten = 0;
+    for (const group of collections) {
+      currentPath = `users/${uid}/${group.col}`;
+      totalWritten += await commitCollectionBatch(uid, group.col, group.ops);
+      if (pruneSet.has(group.col)) {
+        const keptIds = new Set(group.ops.map((o) => safeId(o.id)));
+        await deleteStaleCollectionDocs(uid, group.col, group.existing.keys(), keptIds);
+      }
+    }
+    return totalWritten;
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
+    handleFirestoreError(error, OperationType.WRITE, currentPath);
   }
 }
 
 export async function upsertPurchaseDoc(uid: string, item: GoldPurchase): Promise<void> {
   const id = safeId(item.id);
   const path = `users/${uid}/purchases/${id}`;
+  let op = OperationType.GET;
   try {
     const ref = doc(db, 'users', uid, 'purchases', id);
     const snap = await getDoc(ref);
-    await setDoc(ref, toPurchasePayload(uid, item, snap.exists() ? snap.data().createdAt : undefined));
+    const existingCreatedAt =
+      snap.exists() && snap.data().createdAt instanceof Timestamp ? snap.data().createdAt : undefined;
+    op = OperationType.WRITE;
+    await setDoc(ref, toPurchasePayload(uid, item, existingCreatedAt));
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
+    handleFirestoreError(error, op, path);
   }
 }
 
@@ -369,12 +537,16 @@ export async function deletePurchaseDoc(uid: string, idRaw: string): Promise<voi
 export async function upsertCatatanDoc(uid: string, item: CatatanMasak): Promise<void> {
   const id = safeId(item.id);
   const path = `users/${uid}/catatanMasak/${id}`;
+  let op = OperationType.GET;
   try {
     const ref = doc(db, 'users', uid, 'catatanMasak', id);
     const snap = await getDoc(ref);
-    await setDoc(ref, toCatatanPayload(uid, item, snap.exists() ? snap.data().createdAt : undefined));
+    const existingCreatedAt =
+      snap.exists() && snap.data().createdAt instanceof Timestamp ? snap.data().createdAt : undefined;
+    op = OperationType.WRITE;
+    await setDoc(ref, toCatatanPayload(uid, item, existingCreatedAt));
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
+    handleFirestoreError(error, op, path);
   }
 }
 
@@ -389,15 +561,20 @@ export async function deleteCatatanDoc(uid: string, idRaw: string): Promise<void
 }
 
 export async function upsertStockDoc(uid: string, item: StockItem): Promise<void> {
-  const col = item.kind === 'LM' ? 'stockLM' : 'stockSilver';
+  const expectedKind: StockKind = item.kind === 'LM' ? 'LM' : 'SILVER';
+  const col = expectedKind === 'LM' ? 'stockLM' : 'stockSilver';
   const id = safeId(item.id);
   const path = `users/${uid}/${col}/${id}`;
+  let op = OperationType.GET;
   try {
     const ref = doc(db, 'users', uid, col, id);
     const snap = await getDoc(ref);
-    await setDoc(ref, toStockPayload(uid, item, snap.exists() ? snap.data().createdAt : undefined));
+    const existingCreatedAt =
+      snap.exists() && snap.data().createdAt instanceof Timestamp ? snap.data().createdAt : undefined;
+    op = OperationType.WRITE;
+    await setDoc(ref, toStockPayload(uid, item, expectedKind, existingCreatedAt));
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
+    handleFirestoreError(error, op, path);
   }
 }
 
@@ -420,12 +597,16 @@ export async function upsertExpenseDoc(
   const col = target === 'CASH' ? 'pengeluaranCash' : 'pengeluaranBekasi';
   const id = safeId(item.id);
   const path = `users/${uid}/${col}/${id}`;
+  let op = OperationType.GET;
   try {
     const ref = doc(db, 'users', uid, col, id);
     const snap = await getDoc(ref);
-    await setDoc(ref, toExpensePayload(uid, item, snap.exists() ? snap.data().createdAt : undefined));
+    const existingCreatedAt =
+      snap.exists() && snap.data().createdAt instanceof Timestamp ? snap.data().createdAt : undefined;
+    op = OperationType.WRITE;
+    await setDoc(ref, toExpensePayload(uid, item, existingCreatedAt));
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
+    handleFirestoreError(error, op, path);
   }
 }
 

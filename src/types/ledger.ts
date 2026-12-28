@@ -128,14 +128,20 @@ export interface StockItem {
   sourcePurchaseId?: string;
 }
 
+export type ExpenseType = 'KELUAR' | 'TAMBAH_SALDO';
+export type BekasiCategory = 'CASH' | 'TRANSFER';
+
 export interface ExpenseEntry {
   id: string;
   no: number;
   tanggal: string; // YYYY-MM-DD
   kodeNota: string;
   kategori: string;
+  tipe?: ExpenseType;
   keterangan: string;
   penerima: string;
+  banyaknya?: string;
+  hargaSatuan?: number;
   nominal: number;
   catatan: string;
 }
@@ -172,6 +178,7 @@ export interface ModalRequest {
     | 'add_rekapan'
     | 'edit_rekapan'
     | 'sync_rekening'
+    | 'nota_pembelian'
     | 'add_catatan'
     | 'edit_catatan'
     | 'buy_lm'
@@ -182,6 +189,7 @@ export interface ModalRequest {
     | 'sell_silver'
     | 'nota_jual'
     | 'add_cash'
+    | 'add_cash_saldo'
     | 'edit_cash'
     | 'add_bekasi'
     | 'edit_bekasi'
@@ -189,6 +197,10 @@ export interface ModalRequest {
     | 'gas_export';
   itemId?: string;
   stockKind?: StockKind;
+  notaTarget?: {
+    kode: string;
+    tanggal: string;
+  };
   rekeningTarget?: {
     namaRekening: string;
     nomorRekening: string;
