@@ -741,7 +741,7 @@ export default function App() {
       {/* Fixed Architectural Glass Backdrop from Semurni Emas Storefront Photo */}
       <div className="architectural-backdrop" aria-hidden="true">
         <img
-          src="/assets/aistudio/WhatsApp_Image_2026-12-28_at_12.26.48_4b2a4489.jpeg"
+          src="./assets/aistudio/WhatsApp_Image_2026-12-28_at_12.26.48_4b2a4489.jpeg"
           alt=""
           className="architectural-backdrop-photo"
         />

@@ -131,7 +131,7 @@ export function Sidebar({
           </div>
           <div className="overflow-hidden rounded-xl border border-[#E2C27A]/26 bg-black/35 shadow-[0_8px_22px_-8px_rgba(0,0,0,0.72),inset_0_1px_0_rgba(255,255,255,0.1)]">
             <img
-              src="/assets/aistudio/WhatsApp_Image_2026-12-28_at_12.26.48_4b2a4489.jpeg"
+              src="./assets/aistudio/WhatsApp_Image_2026-12-28_at_12.26.48_4b2a4489.jpeg"
               alt="Fasad Toko Semurni Emas Grand Wisata"
               className="h-[88px] w-full object-cover object-center transition duration-500 hover:scale-[1.03]"
             />

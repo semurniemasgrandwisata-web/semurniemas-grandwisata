@@ -1,0 +1,50 @@
+{
+  "appId": "com.semurniemas.grandwisata",
+  "productName": "Semurni-Grand-Wisata",
+  "copyright": "Copyright © 2026 BY: semurni emas grand wisata",
+  "directories": {
+    "output": "dist-electron"
+  },
+  "files": [
+    "dist/**/*",
+    "!dist/server.mjs",
+    "electron/**/*",
+    "desktop/assets/icon.ico",
+    "desktop/assets/icon.png",
+    "package.json",
+    "!**/node_modules/**"
+  ],
+  "asar": true,
+  "forceCodeSigning": false,
+  "npmRebuild": false,
+  "nodeGypRebuild": false,
+  "buildDependenciesFromSource": false,
+  "win": {
+    "icon": "desktop/assets/icon.ico",
+    "target": [
+      {
+        "target": "nsis",
+        "arch": ["x64"]
+      },
+      {
+        "target": "portable",
+        "arch": ["x64"]
+      }
+    ],
+    "legalTrademarks": "Packaging Engine BY: semurni emas grand wisata"
+  },
+  "nsis": {
+    "oneClick": false,
+    "perMachine": false,
+    "allowToChangeInstallationDirectory": true,
+    "createDesktopShortcut": true,
+    "createStartMenuShortcut": true,
+    "shortcutName": "Semurni Grand Wisata",
+    "installerIcon": "desktop/assets/icon.ico",
+    "uninstallerIcon": "desktop/assets/icon.ico",
+    "artifactName": "Semurni-Grand-Wisata-Setup-${version}.${ext}"
+  },
+  "portable": {
+    "artifactName": "Semurni-Grand-Wisata-${version}-Portable.${ext}"
+  }
+}
