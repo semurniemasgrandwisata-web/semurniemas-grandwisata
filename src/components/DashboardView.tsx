@@ -157,7 +157,7 @@ export function DashboardView({
             <CalendarRange className="h-4 w-4 text-[#E5B84B]" />
             Periode
           </span>
-          <LiquidPill
+          <LiquidPill<PeriodPreset>
             options={PERIOD_OPTIONS}
             value={preset}
             onChange={setPreset}
@@ -422,7 +422,7 @@ export function DashboardView({
                   Pergerakan nominal, berat bersih, atau jumlah nota per hari
                 </p>
               </div>
-              <LiquidPill
+              <LiquidPill<ChartMetric>
                 options={CHART_METRIC_OPTIONS}
                 value={chartMetric}
                 onChange={setChartMetric}
@@ -810,7 +810,7 @@ export function DashboardView({
                     : 'Urut berdasarkan nilai pembelian terbesar'}
                 </p>
               </div>
-              <LiquidPill
+              <LiquidPill<InsightTab>
                 options={INSIGHT_TAB_OPTIONS}
                 value={insightTab}
                 onChange={setInsightTab}

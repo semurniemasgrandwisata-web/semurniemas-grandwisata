@@ -6,6 +6,7 @@ import { DashboardView } from './components/DashboardView';
 import { GoogleSyncModal } from './components/GoogleSyncModal';
 import { LaporanView } from './components/LaporanView';
 import { MagneticButton } from './components/MagneticButton';
+import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 import {
   AsumsiMasakView,
   CatatanMasakView,
@@ -830,6 +831,7 @@ export default function App() {
                   {linkedSpreadsheet && googleToken ? 'Sheets Terhubung' : 'Sinkron Sheets'}
                 </span>
               </MagneticButton>
+              <PWAInstallButton />
               <MagneticButton
                 onClick={() => setModal({ type: 'gas_export' })}
                 className="inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-[#E6BC5A]/45 bg-gradient-to-b from-[#3A2D17]/90 to-[#1B150B]/95 px-3.5 text-[12px] font-bold text-[#F5D37F] shadow-[inset_0_1px_0_rgba(255,238,190,0.22)] hover:from-[#4A391E] hover:to-[#241C0E]"
@@ -1005,6 +1007,7 @@ export default function App() {
           {toast}
         </div>
       )}
+      <OfflineIndicator />
     </div>
   );
 }
