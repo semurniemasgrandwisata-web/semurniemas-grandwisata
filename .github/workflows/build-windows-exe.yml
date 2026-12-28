@@ -50,10 +50,17 @@ jobs:
 
           Write-Host "=== MEMASANG DEPENDENSI PROYEK DASAR ==="
           npm install --legacy-peer-deps --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) {
+            Write-Error "npm install dependensi dasar gagal (exit code $LASTEXITCODE)."
+            exit $LASTEXITCODE
+          }
 
-          Write-Host "=== MEMASANG BINARY WINDOWS NATIVE & DESKTOP TOOLS ==="
-          npm install --save-dev --legacy-peer-deps --no-audit --no-fund @esbuild/win32-x64 typescript@5.7.2 electron@^33.2.0 electron-builder@^25.1.8
-          npm install --save-dev --legacy-peer-deps --no-audit --no-fund @rolldown/binding-win32-x64-msvc || Write-Host "Lewati @rolldown/binding-win32-x64-msvc (opsional)"
+          Write-Host "=== MEMASANG DESKTOP TOOLS (ELECTRON & ELECTRON-BUILDER) ==="
+          npm install --no-save --legacy-peer-deps --no-audit --no-fund electron@^33.2.0 electron-builder@^25.1.8
+          if ($LASTEXITCODE -ne 0) {
+            Write-Error "npm install electron / electron-builder gagal (exit code $LASTEXITCODE)."
+            exit $LASTEXITCODE
+          }
 
           # Hapus modul C++ node-canvas (bawaan opsional server) agar node-gyp tidak terpancing
           Remove-Item -Path "node_modules/canvas" -Recurse -Force -ErrorAction SilentlyContinue
@@ -67,12 +74,20 @@ jobs:
           } else {
             npx tsc --noEmit
           }
+          if ($LASTEXITCODE -ne 0) {
+            Write-Error "Type check TypeScript gagal (exit code $LASTEXITCODE)."
+            exit $LASTEXITCODE
+          }
 
       - name: Kompilasi Web App (Vite Production Build)
         shell: pwsh
         run: |
           Write-Host "=== MEMULAI KOMPILASI VITE PRODUCTION BUILD ==="
           npx vite build
+          if ($LASTEXITCODE -ne 0) {
+            Write-Error "Vite build gagal (exit code $LASTEXITCODE)."
+            exit $LASTEXITCODE
+          }
           if (-not (Test-Path "dist/index.html")) {
             Write-Error "Kompilasi Vite gagal: Berkas dist/index.html tidak ditemukan."
             exit 1
@@ -116,6 +131,7 @@ jobs:
       - name: Bangun Executable Windows (.EXE)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
         shell: pwsh
         run: |
           Write-Host "=== MEMULAI KOMPILASI ELECTRON BUILDER DI RUNNER CLOUD ==="
@@ -131,7 +147,7 @@ jobs:
           } elseif ($buildInstaller -eq "true" -and $buildPortable -eq "false") {
             $builderCmd = @("--win", "nsis")
           }
-          $builderCmd += @("--config", "electron-builder.json", "-c.npmRebuild=false", "-c.nodeGypRebuild=false")
+          $builderCmd += @("--config", "electron-builder.json", "--publish", "never", "-c.npmRebuild=false", "-c.nodeGypRebuild=false")
 
           Write-Host "Menjalankan electron-builder dengan argumen: $($builderCmd -join ' ')"
 
@@ -140,24 +156,28 @@ jobs:
           } else {
             npx electron-builder @builderCmd
           }
+          $builderExit = $LASTEXITCODE
+          if ($builderExit -ne 0) {
+            Write-Error "electron-builder gagal dengan exit code $builderExit."
+            exit $builderExit
+          }
 
           Write-Host "=== PEMERIKSAAN KELUARAN BUILD DIST-ELECTRON ==="
           Get-ChildItem -Path dist-electron -Recurse | Select-Object Name, Length, FullName
 
           $hasOutput = (Get-ChildItem -Path "dist-electron" -Filter "*.exe" -Recurse).Count -gt 0 -or (Test-Path "dist-electron\win-unpacked")
-          if ($hasOutput) {
-            Write-Host "Verifikasi berhasil: Executable Windows telah berhasil dibuat!"
-            $global:LASTEXITCODE = 0
-          } else {
+          if (-not $hasOutput) {
             Write-Error "Gagal: Tidak ada berkas executable yang dihasilkan di dist-electron."
             exit 1
           }
+          Write-Host "Verifikasi berhasil: Executable Windows telah berhasil dibuat!"
 
       - name: Susun Struktur Final DOWNLOAD
         shell: pwsh
         run: |
           Write-Host "=== MEMBUAT STRUKTUR DIREKTORI DOWNLOAD LENGKAP ==="
           $downloadDir = "DOWNLOAD"
+          Remove-Item -Path $downloadDir -Recurse -Force -ErrorAction SilentlyContinue
           New-Item -ItemType Directory -Force -Path "$downloadDir\01_APLIKASI_INSTALLER" | Out-Null
           New-Item -ItemType Directory -Force -Path "$downloadDir\03_APLIKASI_PORTABEL" | Out-Null
 
@@ -165,7 +185,7 @@ jobs:
           $installerFiles = Get-ChildItem -Path "dist-electron" -Filter "*Setup*.exe" -ErrorAction SilentlyContinue
           if ($installerFiles -and $installerFiles.Count -gt 0) {
             foreach ($file in $installerFiles) {
-              Copy-Item -Path $file.FullName -Destination "$downloadDir\01_APLIKASI_INSTALLER\"
+              Copy-Item -Path $file.FullName -Destination "$downloadDir\01_APLIKASI_INSTALLER\" -Force
               Write-Host "Menyalin Installer: $($file.Name)"
             }
             $installerGuide = @"
@@ -183,17 +203,17 @@ jobs:
           $portableFiles = Get-ChildItem -Path "dist-electron" -Filter "*Portable*.exe" -ErrorAction SilentlyContinue
           if ($portableFiles -and $portableFiles.Count -gt 0) {
             foreach ($file in $portableFiles) {
-              Copy-Item -Path $file.FullName -Destination "$downloadDir\03_APLIKASI_PORTABEL\"
+              Copy-Item -Path $file.FullName -Destination "$downloadDir\03_APLIKASI_PORTABEL\" -Force
               Write-Host "Menyalin Aplikasi Portabel: $($file.Name)"
             }
           }
 
           if (Test-Path "dist-electron\win-unpacked") {
             Write-Host "Mengemas win-unpacked sebagai arsip portabel mandiri..."
-            Compress-Archive -Path "dist-electron\win-unpacked\*" -DestinationPath "$downloadDir\03_APLIKASI_PORTABEL\Semurni-Grand-Wisata-Portable-Standalone.zip" -CompressionLevel Optimal
+            Compress-Archive -Path "dist-electron\win-unpacked\*" -DestinationPath "$downloadDir\03_APLIKASI_PORTABEL\Semurni-Grand-Wisata-Portable-Standalone.zip" -CompressionLevel Optimal -Force
           }
 
-          Copy-Item -Path "temp_meta\STATUS_PORTABILITAS.txt" -Destination "$downloadDir\03_APLIKASI_PORTABEL\"
+          Copy-Item -Path "temp_meta\STATUS_PORTABILITAS.txt" -Destination "$downloadDir\03_APLIKASI_PORTABEL\" -Force
 
           $portableGuide = @"
           PANDUAN APLIKASI PORTABEL (TANPA INSTALASI)
@@ -205,14 +225,14 @@ jobs:
 
           # 3. File 02_PAKET_PROYEK.zip
           Write-Host "Membuat 02_PAKET_PROYEK.zip..."
-          $excludeItems = @('node_modules', 'dist', 'dist-electron', 'DOWNLOAD', '.git', 'temp_meta', '.aistudio', '.env')
+          $excludeItems = @('node_modules', 'dist', 'dist-electron', 'DOWNLOAD', '.git', 'temp_meta', 'temp_project_pkg', 'temp_source_pkg', '.aistudio', '.env', '.env.local', '.env.production')
           $projectFiles = Get-ChildItem -Path . | Where-Object { $excludeItems -notcontains $_.Name }
 
           New-Item -ItemType Directory -Force -Path "temp_project_pkg" | Out-Null
           foreach ($item in $projectFiles) {
-            Copy-Item -Path $item.FullName -Destination "temp_project_pkg\" -Recurse
+            Copy-Item -Path $item.FullName -Destination "temp_project_pkg\" -Recurse -Force
           }
-          Compress-Archive -Path "temp_project_pkg\*" -DestinationPath "$downloadDir\02_PAKET_PROYEK.zip" -CompressionLevel Optimal
+          Compress-Archive -Path "temp_project_pkg\*" -DestinationPath "$downloadDir\02_PAKET_PROYEK.zip" -CompressionLevel Optimal -Force
           Remove-Item -Path "temp_project_pkg" -Recurse -Force
 
           # 4. File 04_PAKET_SUMBER.zip (bersih tanpa secrets)
@@ -242,11 +262,11 @@ jobs:
             }
           }
 
-          if (Test-Path "temp_source_pkg\.env") {
-            Remove-Item -Path "temp_source_pkg\.env" -Force
-          }
+          Get-ChildItem -Path "temp_source_pkg" -Filter ".env*" -Recurse -Force -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -ne '.env.example' } |
+            Remove-Item -Force -ErrorAction SilentlyContinue
 
-          Compress-Archive -Path "temp_source_pkg\*" -DestinationPath "$downloadDir\04_PAKET_SUMBER.zip" -CompressionLevel Optimal
+          Compress-Archive -Path "temp_source_pkg\*" -DestinationPath "$downloadDir\04_PAKET_SUMBER.zip" -CompressionLevel Optimal -Force
           Remove-Item -Path "temp_source_pkg" -Recurse -Force
 
       - name: Verifikasi Hasil & Hitung Checksum SHA256
@@ -301,35 +321,37 @@ jobs:
           $checksumReport | Format-Table -AutoSize
           $checksumReport | Out-File -FilePath "$downloadDir\SHA256_CHECKSUMS_ALL.txt" -Encoding utf8
 
-          $summaryLines = @(
-            "# Windows EXE Packaging Engine — Hasil Build",
-            "**Penyusun**: BY: semurni emas grand wisata",
-            "**Status Portabilitas**: ``PORTABLE VERIFIED``",
-            "",
-            "### Struktur Folder DOWNLOAD:",
-            "| Berkas / Direktori | Ukuran | Status |",
-            "|---|---|---|"
-          )
+          if ($env:GITHUB_STEP_SUMMARY) {
+            $summaryLines = @(
+              "# Windows EXE Packaging Engine — Hasil Build",
+              "**Penyusun**: BY: semurni emas grand wisata",
+              "**Status Portabilitas**: ``PORTABLE VERIFIED``",
+              "",
+              "### Struktur Folder DOWNLOAD:",
+              "| Berkas / Direktori | Ukuran | Status |",
+              "|---|---|---|"
+            )
 
-          foreach ($item in $checksumReport) {
-            $summaryLines += "| ``$($item.Berkas)`` | $($item.Ukuran) | Terverifikasi |"
+            foreach ($item in $checksumReport) {
+              $summaryLines += "| ``$($item.Berkas)`` | $($item.Ukuran) | Terverifikasi |"
+            }
+
+            $summaryLines += ""
+            $summaryLines += "### Ringkasan SHA256 Hash:"
+            $summaryLines += '```text'
+            foreach ($item in $checksumReport) {
+              $summaryLines += "$($item.SHA256)  $($item.Berkas)"
+            }
+            $summaryLines += '```'
+            $summaryLines += ""
+            $summaryLines += "### Cara Mengunduh Hasil:"
+            $summaryLines += "1. Buka tab **Actions** di repositori GitHub Anda."
+            $summaryLines += "2. Klik run workflow ini yang berstatus hijau (selesai)."
+            $summaryLines += "3. Gulir ke bagian **Artifacts** di bagian bawah halaman run."
+            $summaryLines += "4. Klik artifact **WINDOWS-EXE-PACKAGE** untuk mengunduh seluruh paket."
+
+            $summaryLines -join "`n" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
           }
-
-          $summaryLines += ""
-          $summaryLines += "### Ringkasan SHA256 Hash:"
-          $summaryLines += '```text'
-          foreach ($item in $checksumReport) {
-            $summaryLines += "$($item.SHA256)  $($item.Berkas)"
-          }
-          $summaryLines += '```'
-          $summaryLines += ""
-          $summaryLines += "### Cara Mengunduh Hasil:"
-          $summaryLines += "1. Buka tab **Actions** di repositori GitHub Anda."
-          $summaryLines += "2. Klik run workflow ini yang berstatus hijau (selesai)."
-          $summaryLines += "3. Gulir ke bagian **Artifacts** di bagian bawah halaman run."
-          $summaryLines += "4. Klik artifact **WINDOWS-EXE-PACKAGE** untuk mengunduh seluruh paket."
-
-          $summaryLines -join "`n" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
 
       - name: Unggah Artifact (WINDOWS-EXE-PACKAGE)
         uses: actions/upload-artifact@v4
@@ -344,7 +366,7 @@ jobs:
         shell: pwsh
         run: |
           Write-Host "=== PEMBERSIHAN FILE SEMENTARA DI WORKSPACE RUNNER ==="
-          $tempPaths = @("dist-electron", "temp_meta", ".vite", "dist")
+          $tempPaths = @("dist-electron", "temp_meta", "temp_project_pkg", "temp_source_pkg", ".vite", "dist")
           foreach ($p in $tempPaths) {
             if (Test-Path $p) {
               Remove-Item -Path $p -Recurse -Force -ErrorAction SilentlyContinue

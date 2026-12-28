@@ -35,8 +35,14 @@ jobs:
       - name: Pasang Dependensi
         run: npm install --legacy-peer-deps --no-audit --no-fund
 
+      - name: Konfigurasi GitHub Pages
+        uses: actions/configure-pages@v5
+
       - name: Build Production Web & PWA
-        run: npx vite build
+        run: |
+          npx tsc --noEmit
+          npx vite build
+          touch dist/.nojekyll
 
       - name: Upload Artifact GitHub Pages
         uses: actions/upload-pages-artifact@v3

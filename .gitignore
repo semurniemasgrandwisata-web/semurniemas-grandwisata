@@ -6,3 +6,8 @@ coverage/
 *.log
 .env*
 !.env.example
+dist-electron/
+DOWNLOAD/
+temp_meta/
+temp_project_pkg/
+temp_source_pkg/
