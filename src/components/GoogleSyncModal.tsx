@@ -325,11 +325,24 @@ export function GoogleSyncModal({
                 <FileSpreadsheet className="h-6 w-6" />
               </div>
               <h3 className="text-[16px] font-bold text-[#1A1610]">
-                Hubungkan Akun Google Anda
+                {user && !accessToken
+                  ? 'Perbarui Izin Google Drive & Sheets'
+                  : 'Hubungkan Akun Google Anda'}
               </h3>
               <p className="mx-auto mt-1.5 max-w-md text-[13px] leading-relaxed text-[#5C513D]">
-                Masuk dengan Google untuk mencari file spreadsheet di <strong>Google Drive</strong>{' '}
-                serta membaca dan memperbarui sheet Semurni Grand Wisata di <strong>Google Sheets</strong>.
+                {user && !accessToken ? (
+                  <>
+                    Akun <strong>{user.email}</strong> sudah masuk, tetapi sesi akses ke{' '}
+                    <strong>Google Drive</strong> &amp; <strong>Google Sheets</strong> belum aktif
+                    atau sudah berakhir. Klik tombol di bawah untuk mengizinkan ulang.
+                  </>
+                ) : (
+                  <>
+                    Masuk dengan Google untuk mencari file spreadsheet di{' '}
+                    <strong>Google Drive</strong> serta membaca dan memperbarui sheet Semurni Grand
+                    Wisata di <strong>Google Sheets</strong>.
+                  </>
+                )}
               </p>
               {authNotice && (
                 <p className="mx-auto mt-3 max-w-md rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[12px] text-amber-900">

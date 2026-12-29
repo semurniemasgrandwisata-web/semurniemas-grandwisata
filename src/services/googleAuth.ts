@@ -72,8 +72,18 @@ function formatGoogleAuthError(err: unknown): Error {
       'Login Google tidak didukung pada mode file lokal (file://). Gunakan installer .exe versi terbaru atau buka lewat Chrome/Edge.'
     );
   }
+  if (code === 'auth/web-storage-unsupported') {
+    return new Error(
+      'Penyimpanan browser (cookies/localStorage) diblokir. Aktifkan cookies dan penyimpanan situs lalu coba lagi.'
+    );
+  }
+  if (code === 'auth/internal-error') {
+    return new Error(
+      'Terjadi kendala internal saat membuka login Google. Pastikan koneksi internet stabil dan coba ulang, atau gunakan Chrome/Edge.'
+    );
+  }
   const fallback = err instanceof Error ? err.message : 'Gagal masuk dengan akun Google.';
-  return new Error(fallback);
+  return new Error(code ? `${fallback} (${code})` : fallback);
 }
 
 export async function signInWithGoogle(): Promise<{

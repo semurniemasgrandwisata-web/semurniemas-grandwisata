@@ -6,6 +6,9 @@ const path = require('path');
 const PREFERRED_PORT = 45773;
 const DIST_DIR = path.resolve(__dirname, '../dist');
 
+// Prevent Chromium automation/webview detection during Google OAuth sign-in
+app.commandLine.appendSwitch('disable-blink-features', 'AutomationControlled');
+
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'application/javascript; charset=utf-8',
@@ -105,6 +108,18 @@ function startLocalStaticServer() {
           return;
         }
 
+        // Never cache stale PWA bundles inside the desktop .exe loopback server
+        if (pathname === '/sw.js') {
+          res.writeHead(200, {
+            'Content-Type': 'application/javascript; charset=utf-8',
+            'Cache-Control': 'no-store',
+          });
+          res.end(
+            "self.addEventListener('install',()=>self.skipWaiting());self.addEventListener('activate',()=>{self.registration.unregister();});"
+          );
+          return;
+        }
+
         if (pathname === '/' || pathname === '') {
           pathname = '/index.html';
         }
@@ -195,6 +210,14 @@ async function createWindow() {
   if (cleanUA) {
     app.userAgentFallback = cleanUA;
     session.defaultSession.setUserAgent(cleanUA);
+  }
+
+  // Clear only stale Service Workers so updated .exe always loads fresh bundled files
+  // (localStorage, cookies, and IndexedDB data remain untouched)
+  try {
+    await session.defaultSession.clearStorageData({ storages: ['serviceworkers'] });
+  } catch {
+    // ignore storage cleanup errors on first launch
   }
 
   // Strip Electron identifiers from outgoing HTTP headers so Google OAuth does not block login

@@ -233,7 +233,7 @@ jobs:
 
           # 3. File 02_PAKET_PROYEK.zip
           Write-Host "Membuat 02_PAKET_PROYEK.zip..."
-          $excludeItems = @('node_modules', 'dist', 'dist-electron', 'DOWNLOAD', '.git', 'temp_meta', 'temp_project_pkg', 'temp_source_pkg', '.aistudio', '.env', '.env.local', '.env.production')
+          $excludeItems = @('node_modules', 'dist', 'dev-dist', 'dist-electron', 'DOWNLOAD', '.git', 'temp_meta', 'temp_project_pkg', 'temp_source_pkg', '.aistudio', '.env', '.env.local', '.env.production')
           $projectFiles = Get-ChildItem -Path . | Where-Object { $excludeItems -notcontains $_.Name }
 
           New-Item -ItemType Directory -Force -Path "temp_project_pkg" | Out-Null
@@ -374,7 +374,7 @@ jobs:
         shell: pwsh
         run: |
           Write-Host "=== PEMBERSIHAN FILE SEMENTARA DI WORKSPACE RUNNER ==="
-          $tempPaths = @("dist-electron", "temp_meta", "temp_project_pkg", "temp_source_pkg", ".vite", "dist")
+          $tempPaths = @("dist-electron", "temp_meta", "temp_project_pkg", "temp_source_pkg", ".vite", "dist", "dev-dist")
           foreach ($p in $tempPaths) {
             if (Test-Path $p) {
               Remove-Item -Path $p -Recurse -Force -ErrorAction SilentlyContinue

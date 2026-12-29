@@ -292,9 +292,10 @@ export default function App() {
 
   const showToast = (msg: string) => {
     setToast(msg);
+    const delay = msg.length > 70 ? 6500 : 3200;
     window.setTimeout(() => {
       setToast((prev) => (prev === msg ? null : prev));
-    }, 3200);
+    }, delay);
   };
 
   const touch = (updater: (prev: LedgerState) => LedgerState) => {
@@ -440,7 +441,14 @@ export default function App() {
       const { user, accessToken } = await signInWithGoogle();
       setGoogleUser(user);
       setGoogleToken(accessToken);
-      showToast(`Masuk sebagai ${user.email ?? 'Akun Google'}.`);
+      if (!accessToken) {
+        const msg =
+          'Akun Google berhasil masuk, tetapi izin akses Google Drive & Sheets belum diberikan. Silakan login ulang dan centang izin Drive/Sheets.';
+        setAuthNotice(msg);
+        showToast(msg);
+      } else {
+        showToast(`Masuk sebagai ${user.email ?? 'Akun Google'}.`);
+      }
     } catch (err) {
       const message =
         err instanceof Error ? err.message : 'Gagal masuk dengan akun Google.';
@@ -862,15 +870,38 @@ export default function App() {
                 Update · {formatTimestampID(state.lastUpdated)}
               </span>
               {googleUser ? (
-                <div className="hidden items-center gap-1.5 rounded-lg border border-[#34D399]/35 bg-[#0F2C20]/75 px-2.5 py-1 text-[11.5px] font-semibold text-[#86EFAC] backdrop-blur-md md:flex">
+                <div
+                  className={`hidden items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11.5px] font-semibold backdrop-blur-md md:flex ${
+                    googleToken
+                      ? 'border-[#34D399]/35 bg-[#0F2C20]/75 text-[#86EFAC]'
+                      : 'border-amber-400/40 bg-amber-950/70 text-amber-200'
+                  }`}
+                >
                   <GoogleLogoIcon className="h-3.5 w-3.5 shrink-0" />
-                  <span className="max-w-[130px] truncate">{googleUser.email?.split('@')[0]}</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!googleToken) {
+                        setModal({ type: 'google_sync' });
+                      }
+                    }}
+                    title={
+                      googleToken
+                        ? 'Akun Google & izin Drive/Sheets aktif'
+                        : 'Klik untuk menyambungkan ulang izin Google Drive & Sheets'
+                    }
+                    className={`max-w-[140px] truncate ${
+                      !googleToken ? 'cursor-pointer underline decoration-amber-300/60 underline-offset-2' : 'cursor-default'
+                    }`}
+                  >
+                    {googleUser.email?.split('@')[0]}
+                  </button>
                   <button
                     type="button"
                     onClick={() => void handleGoogleSignOut()}
                     title="Keluar dari akun Google"
                     aria-label="Keluar dari akun Google"
-                    className="ml-0.5 rounded p-0.5 text-[#86EFAC]/75 hover:bg-white/10 hover:text-white"
+                    className="ml-0.5 rounded p-0.5 opacity-80 hover:bg-white/10 hover:text-white hover:opacity-100"
                   >
                     <LogOut className="h-3 w-3" />
                   </button>
@@ -906,6 +937,20 @@ export default function App() {
 
         {/* Main Viewport */}
         <main className="glass-stage mx-auto w-full max-w-[1440px] flex-1 px-4 py-5 sm:px-6">
+          {authNotice && (
+            <div className="mb-4 flex items-start justify-between gap-3 rounded-xl border border-amber-300/45 bg-amber-950/80 px-4 py-3 text-[12.5px] leading-relaxed text-amber-100 backdrop-blur-md">
+              <span>{authNotice}</span>
+              <button
+                type="button"
+                onClick={() => setAuthNotice(null)}
+                aria-label="Tutup pemberitahuan"
+                className="shrink-0 rounded-md px-2 py-0.5 text-[11.5px] font-semibold text-amber-200 hover:bg-white/10 hover:text-white"
+              >
+                Tutup
+              </button>
+            </div>
+          )}
+
           {googleUser && cloudNeedsUpload && (
             <div className="mb-4 flex flex-col items-start justify-between gap-3 rounded-xl border border-[#34D399]/35 bg-[#0F2A1E]/80 px-4 py-3 text-[12.5px] text-[#A7F3D0] backdrop-blur-xl sm:flex-row sm:items-center">
               <div className="flex items-center gap-2.5">
