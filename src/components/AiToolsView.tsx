@@ -144,6 +144,13 @@ export function AiToolsView({
         body: formData,
       });
 
+      const contentType = res.headers.get('content-type') || '';
+      if (!contentType.includes('application/json')) {
+        throw new Error(
+          'Fitur AI membutuhkan server backend aktif (tidak tersedia di mode statis GitHub Pages / desktop offline).'
+        );
+      }
+
       const body = (await res.json()) as {
         error?: string;
         filename?: string;
@@ -196,6 +203,13 @@ export function AiToolsView({
         },
         body: JSON.stringify({ query: q }),
       });
+
+      const contentType = res.headers.get('content-type') || '';
+      if (!contentType.includes('application/json')) {
+        throw new Error(
+          'Fitur AI membutuhkan server backend aktif (tidak tersedia di mode statis GitHub Pages / desktop offline).'
+        );
+      }
 
       const body = (await res.json()) as {
         error?: string;
