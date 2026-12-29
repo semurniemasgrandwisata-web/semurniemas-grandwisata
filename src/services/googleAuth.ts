@@ -50,10 +50,6 @@ export async function signInWithGoogle(): Promise<{
   }
 }
 
-export function getGoogleAccessToken(): string | null {
-  return cachedAccessToken;
-}
-
 export function clearCachedAccessToken(): void {
   cachedAccessToken = null;
 }

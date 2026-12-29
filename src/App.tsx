@@ -1,21 +1,10 @@
-import { useEffect, useState } from 'react';
+import { Suspense, lazy, useEffect, useState } from 'react';
 import { User } from 'firebase/auth';
 import { CloudUpload, FileSpreadsheet, LogOut, Menu } from 'lucide-react';
-import { AiToolsView } from './components/AiToolsView';
 import { DashboardView } from './components/DashboardView';
-import { GoogleSyncModal } from './components/GoogleSyncModal';
-import { LaporanView } from './components/LaporanView';
 import { MagneticButton } from './components/MagneticButton';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
-import {
-  AsumsiMasakView,
-  CatatanMasakView,
-  ExpenseView,
-  RekapanPembelianView,
-  StockView,
-} from './components/SheetViews';
 import { Sidebar } from './components/Sidebar';
-import { ConfirmDialog, TransactionModals } from './components/TransactionModals';
 import { createInitialLedgerState } from './data/seedData';
 import {
   deleteCatatanDoc,
@@ -63,6 +52,37 @@ import {
   syncBankAccountAcrossPurchases,
 } from './utils/calculations';
 import { formatTimestampID } from './utils/formatters';
+
+const AiToolsView = lazy(() =>
+  import('./components/AiToolsView').then((m) => ({ default: m.AiToolsView }))
+);
+const GoogleSyncModal = lazy(() =>
+  import('./components/GoogleSyncModal').then((m) => ({ default: m.GoogleSyncModal }))
+);
+const LaporanView = lazy(() =>
+  import('./components/LaporanView').then((m) => ({ default: m.LaporanView }))
+);
+const RekapanPembelianView = lazy(() =>
+  import('./components/SheetViews').then((m) => ({ default: m.RekapanPembelianView }))
+);
+const AsumsiMasakView = lazy(() =>
+  import('./components/SheetViews').then((m) => ({ default: m.AsumsiMasakView }))
+);
+const CatatanMasakView = lazy(() =>
+  import('./components/SheetViews').then((m) => ({ default: m.CatatanMasakView }))
+);
+const StockView = lazy(() =>
+  import('./components/SheetViews').then((m) => ({ default: m.StockView }))
+);
+const ExpenseView = lazy(() =>
+  import('./components/SheetViews').then((m) => ({ default: m.ExpenseView }))
+);
+const TransactionModals = lazy(() =>
+  import('./components/TransactionModals').then((m) => ({ default: m.TransactionModals }))
+);
+const ConfirmDialog = lazy(() =>
+  import('./components/TransactionModals').then((m) => ({ default: m.ConfirmDialog }))
+);
 
 function GoogleLogoIcon({ className = 'h-3.5 w-3.5 shrink-0' }: { className?: string }) {
   return (
@@ -914,129 +934,149 @@ export default function App() {
 
           {activeSheet !== 'dashboard' && (
             <div className="glass-ledger text-[#1A1610]">
-              {activeSheet === 'laporan' && <LaporanView state={state} />}
+              <Suspense
+                fallback={
+                  <div className="py-12 text-center text-[13px] font-medium text-[#6B5F49]">
+                    Memuat halaman...
+                  </div>
+                }
+              >
+                {activeSheet === 'laporan' && <LaporanView state={state} />}
 
-              {activeSheet === 'riset' && (
-                <AiToolsView
-                  user={googleUser}
-                  authReady={authReady}
-                  isSigningIn={isSigningIn}
-                  onSignIn={handleGoogleSignIn}
-                  onNotify={showToast}
-                />
-              )}
+                {activeSheet === 'riset' && (
+                  <AiToolsView
+                    user={googleUser}
+                    authReady={authReady}
+                    isSigningIn={isSigningIn}
+                    onSignIn={handleGoogleSignIn}
+                    onNotify={showToast}
+                  />
+                )}
 
-          {activeSheet === 'rekapan' && (
-            <RekapanPembelianView
-              purchases={state.purchases}
-              onOpenModal={setModal}
-              onDeletePurchase={handleDeletePurchase}
-              onImportCSV={handleImportCSV}
-            />
-          )}
+                {activeSheet === 'rekapan' && (
+                  <RekapanPembelianView
+                    purchases={state.purchases}
+                    onOpenModal={setModal}
+                    onDeletePurchase={handleDeletePurchase}
+                    onImportCSV={handleImportCSV}
+                  />
+                )}
 
-          {activeSheet === 'asumsi' && (
-            <AsumsiMasakView
-              purchases={state.purchases}
-              config={state.asumsiConfig}
-              onChangeConfig={handleChangeAsumsiConfig}
-              onOpenModal={setModal}
-            />
-          )}
+                {activeSheet === 'asumsi' && (
+                  <AsumsiMasakView
+                    purchases={state.purchases}
+                    config={state.asumsiConfig}
+                    onChangeConfig={handleChangeAsumsiConfig}
+                    onOpenModal={setModal}
+                  />
+                )}
 
-          {activeSheet === 'catatan' && (
-            <CatatanMasakView
-              entries={state.catatanMasak}
-              onOpenModal={setModal}
-              onDeleteEntry={handleDeleteCatatan}
-              onImportCSV={handleImportCatatanCSV}
-            />
-          )}
+                {activeSheet === 'catatan' && (
+                  <CatatanMasakView
+                    entries={state.catatanMasak}
+                    onOpenModal={setModal}
+                    onDeleteEntry={handleDeleteCatatan}
+                    onImportCSV={handleImportCatatanCSV}
+                  />
+                )}
 
-          {activeSheet === 'lm' && (
-            <StockView
-              kind="LM"
-              items={state.stockLM}
-              onOpenModal={setModal}
-              onDeleteItem={(id) => handleDeleteStock('LM', id)}
-              onImportCSV={(file) => handleImportStockCSV('LM', file)}
-            />
-          )}
+                {activeSheet === 'lm' && (
+                  <StockView
+                    kind="LM"
+                    items={state.stockLM}
+                    onOpenModal={setModal}
+                    onDeleteItem={(id) => handleDeleteStock('LM', id)}
+                    onImportCSV={(file) => handleImportStockCSV('LM', file)}
+                  />
+                )}
 
-          {activeSheet === 'silver' && (
-            <StockView
-              kind="SILVER"
-              items={state.stockSilver}
-              onOpenModal={setModal}
-              onDeleteItem={(id) => handleDeleteStock('SILVER', id)}
-              onImportCSV={(file) => handleImportStockCSV('SILVER', file)}
-            />
-          )}
+                {activeSheet === 'silver' && (
+                  <StockView
+                    kind="SILVER"
+                    items={state.stockSilver}
+                    onOpenModal={setModal}
+                    onDeleteItem={(id) => handleDeleteStock('SILVER', id)}
+                    onImportCSV={(file) => handleImportStockCSV('SILVER', file)}
+                  />
+                )}
 
-          {activeSheet === 'cash' && (
-            <ExpenseView
-              target="CASH"
-              entries={state.pengeluaranCash}
-              onOpenModal={setModal}
-              onDeleteEntry={(id) => handleDeleteExpense('CASH', id)}
-              onImportCSV={(file) => handleImportExpenseCSV('CASH', file)}
-            />
-          )}
+                {activeSheet === 'cash' && (
+                  <ExpenseView
+                    target="CASH"
+                    entries={state.pengeluaranCash}
+                    onOpenModal={setModal}
+                    onDeleteEntry={(id) => handleDeleteExpense('CASH', id)}
+                    onImportCSV={(file) => handleImportExpenseCSV('CASH', file)}
+                  />
+                )}
 
-          {activeSheet === 'bekasi' && (
-            <ExpenseView
-              target="BEKASI"
-              entries={state.pengeluaranBekasi}
-              onOpenModal={setModal}
-              onDeleteEntry={(id) => handleDeleteExpense('BEKASI', id)}
-              onImportCSV={(file) => handleImportExpenseCSV('BEKASI', file)}
-            />
-          )}
+                {activeSheet === 'bekasi' && (
+                  <ExpenseView
+                    target="BEKASI"
+                    entries={state.pengeluaranBekasi}
+                    onOpenModal={setModal}
+                    onDeleteEntry={(id) => handleDeleteExpense('BEKASI', id)}
+                    onImportCSV={(file) => handleImportExpenseCSV('BEKASI', file)}
+                  />
+                )}
+              </Suspense>
             </div>
           )}
         </main>
       </div>
 
       <div className="text-[#1A1610]">
-        <TransactionModals
-          modal={modal}
-          state={state}
-          onClose={() => setModal({ type: 'none' })}
-          onSavePurchase={handleSavePurchase}
-          onSavePurchasesBatch={handleSavePurchasesBatch}
-          onSyncBankAccount={handleSyncBankAccount}
-          onSaveCatatan={handleSaveCatatan}
-          onSaveStockBuy={handleSaveStockBuy}
-          onSellStock={handleSellStock}
-          onSaveExpense={handleSaveExpense}
-          onSaveExpensesBatch={handleSaveExpensesBatch}
-        />
+        {modal.type !== 'none' && modal.type !== 'google_sync' && (
+          <Suspense fallback={null}>
+            <TransactionModals
+              modal={modal}
+              state={state}
+              onClose={() => setModal({ type: 'none' })}
+              onSavePurchase={handleSavePurchase}
+              onSavePurchasesBatch={handleSavePurchasesBatch}
+              onSyncBankAccount={handleSyncBankAccount}
+              onSaveCatatan={handleSaveCatatan}
+              onSaveStockBuy={handleSaveStockBuy}
+              onSellStock={handleSellStock}
+              onSaveExpense={handleSaveExpense}
+              onSaveExpensesBatch={handleSaveExpensesBatch}
+            />
+          </Suspense>
+        )}
 
-        <GoogleSyncModal
-          open={modal.type === 'google_sync'}
-          onClose={() => setModal({ type: 'none' })}
-          user={googleUser}
-          accessToken={googleToken}
-          isSigningIn={isSigningIn}
-          authNotice={authNotice}
-          onSignIn={handleGoogleSignIn}
-          onSignOut={handleGoogleSignOut}
-          onAuthExpired={handleAuthExpired}
-          linkedSpreadsheet={linkedSpreadsheet}
-          onLinkSpreadsheet={setLinkedSpreadsheet}
-          state={state}
-          onApplyPulledState={handleApplyPulledState}
-          onPushComplete={handlePushComplete}
-        />
+        {modal.type === 'google_sync' && (
+          <Suspense fallback={null}>
+            <GoogleSyncModal
+              open
+              onClose={() => setModal({ type: 'none' })}
+              user={googleUser}
+              accessToken={googleToken}
+              isSigningIn={isSigningIn}
+              authNotice={authNotice}
+              onSignIn={handleGoogleSignIn}
+              onSignOut={handleGoogleSignOut}
+              onAuthExpired={handleAuthExpired}
+              linkedSpreadsheet={linkedSpreadsheet}
+              onLinkSpreadsheet={setLinkedSpreadsheet}
+              state={state}
+              onApplyPulledState={handleApplyPulledState}
+              onPushComplete={handlePushComplete}
+            />
+          </Suspense>
+        )}
 
-        <ConfirmDialog
-          open={confirmResetOpen}
-          title="Reset Data Spreadsheet Awal?"
-          message="Semua perubahan lokal akan diganti kembali dengan 35 transaksi pembelian emas dari file CSV awal serta 7 keping Stock LM turunannya. Sheet 3, 5, 6, dan 7 akan kembali kosong."
-          confirmLabel="Ya, Reset Data"
-          onConfirm={handleConfirmReset}
-          onCancel={() => setConfirmResetOpen(false)}
-        />
+        {confirmResetOpen && (
+          <Suspense fallback={null}>
+            <ConfirmDialog
+              open
+              title="Reset Data Spreadsheet Awal?"
+              message="Semua perubahan lokal akan diganti kembali dengan 35 transaksi pembelian emas dari file CSV awal serta 7 keping Stock LM turunannya. Sheet 3, 5, 6, dan 7 akan kembali kosong."
+              confirmLabel="Ya, Reset Data"
+              onConfirm={handleConfirmReset}
+              onCancel={() => setConfirmResetOpen(false)}
+            />
+          </Suspense>
+        )}
       </div>
 
       {toast && (

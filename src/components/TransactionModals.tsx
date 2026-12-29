@@ -1,6 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Check, Copy, Download, Plus, Printer, Receipt, Search, Trash2, Users, X } from 'lucide-react';
-import { GOOGLE_APPS_SCRIPT_CODE, GOOGLE_APPS_SCRIPT_INDEX_HTML } from '../data/gasTemplate';
 import {
   BankAccountProfile,
   CatatanMasak,
@@ -2453,9 +2452,29 @@ function NotaPembeliModal({
 function GasExportModal({ onClose }: { onClose: () => void }) {
   const [tab, setTab] = useState<'code' | 'html' | 'guide'>('code');
   const [copiedKey, setCopiedKey] = useState<'code' | 'html' | null>(null);
+  const [templates, setTemplates] = useState<{ code: string; html: string } | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void import('../data/gasTemplate').then((mod) => {
+      if (active) {
+        setTemplates({
+          code: mod.GOOGLE_APPS_SCRIPT_CODE,
+          html: mod.GOOGLE_APPS_SCRIPT_INDEX_HTML,
+        });
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const codeText = templates?.code ?? '';
+  const htmlText = templates?.html ?? '';
 
   const handleCopy = async (key: 'code' | 'html') => {
-    const content = key === 'code' ? GOOGLE_APPS_SCRIPT_CODE : GOOGLE_APPS_SCRIPT_INDEX_HTML;
+    const content = key === 'code' ? codeText : htmlText;
+    if (!content) return;
     try {
       await navigator.clipboard.writeText(content);
       setCopiedKey(key);
@@ -2500,19 +2519,21 @@ function GasExportModal({ onClose }: { onClose: () => void }) {
           {tab !== 'guide' && (
             <div className="flex items-center gap-2">
               <MagneticButton
+                disabled={!templates}
                 onClick={() => handleCopy(tab)}
-                className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#16120B] px-3 text-[12px] font-semibold text-[#F4D078] hover:bg-[#2A2215]"
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#16120B] px-3 text-[12px] font-semibold text-[#F4D078] hover:bg-[#2A2215] disabled:opacity-50"
               >
                 {copiedKey === tab ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
                 {copiedKey === tab ? 'Tersalin!' : `Salin ${tab === 'code' ? 'Code.gs' : 'Index.html'}`}
               </MagneticButton>
               <MagneticButton
+                disabled={!templates}
                 onClick={() =>
                   tab === 'code'
-                    ? downloadTextFile('Code.gs', GOOGLE_APPS_SCRIPT_CODE, 'text/plain;charset=utf-8;')
-                    : downloadTextFile('Index.html', GOOGLE_APPS_SCRIPT_INDEX_HTML, 'text/html;charset=utf-8;')
+                    ? downloadTextFile('Code.gs', codeText, 'text/plain;charset=utf-8;')
+                    : downloadTextFile('Index.html', htmlText, 'text/html;charset=utf-8;')
                 }
-                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#DED6C5] bg-[#F5F1E8] px-3 text-[12px] font-semibold text-[#1A1610] hover:bg-[#EAE2D1]"
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#DED6C5] bg-[#F5F1E8] px-3 text-[12px] font-semibold text-[#1A1610] hover:bg-[#EAE2D1] disabled:opacity-50"
               >
                 <Download className="h-3.5 w-3.5" />
                 Unduh {tab === 'code' ? 'Code.gs' : 'Index.html'}
@@ -2523,13 +2544,13 @@ function GasExportModal({ onClose }: { onClose: () => void }) {
 
         {tab === 'code' && (
           <pre className="table-scroll max-h-[400px] overflow-auto rounded-xl border border-[#2C2314] bg-[#16120B] p-4 font-mono text-[11.5px] leading-relaxed text-[#F5EFE0]">
-            {GOOGLE_APPS_SCRIPT_CODE}
+            {templates ? codeText : 'Memuat Code.gs...'}
           </pre>
         )}
 
         {tab === 'html' && (
           <pre className="table-scroll max-h-[400px] overflow-auto rounded-xl border border-[#2C2314] bg-[#16120B] p-4 font-mono text-[11.5px] leading-relaxed text-[#F5EFE0]">
-            {GOOGLE_APPS_SCRIPT_INDEX_HTML}
+            {templates ? htmlText : 'Memuat Index.html...'}
           </pre>
         )}
 
@@ -2567,16 +2588,18 @@ function GasExportModal({ onClose }: { onClose: () => void }) {
             <div className="flex flex-wrap gap-2 border-t border-[#E6DFD0] pt-3">
               <button
                 type="button"
-                onClick={() => downloadTextFile('Code.gs', GOOGLE_APPS_SCRIPT_CODE, 'text/plain;charset=utf-8;')}
-                className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#16120B] px-3 text-[12px] font-semibold text-[#F4D078]"
+                disabled={!templates}
+                onClick={() => downloadTextFile('Code.gs', codeText, 'text/plain;charset=utf-8;')}
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#16120B] px-3 text-[12px] font-semibold text-[#F4D078] disabled:opacity-50"
               >
                 <Download className="h-3.5 w-3.5" />
                 Unduh Code.gs
               </button>
               <button
                 type="button"
-                onClick={() => downloadTextFile('Index.html', GOOGLE_APPS_SCRIPT_INDEX_HTML, 'text/html;charset=utf-8;')}
-                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#C99B34]/50 bg-white px-3 text-[12px] font-semibold text-[#7F590C]"
+                disabled={!templates}
+                onClick={() => downloadTextFile('Index.html', htmlText, 'text/html;charset=utf-8;')}
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#C99B34]/50 bg-white px-3 text-[12px] font-semibold text-[#7F590C] disabled:opacity-50"
               >
                 <Download className="h-3.5 w-3.5" />
                 Unduh Index.html

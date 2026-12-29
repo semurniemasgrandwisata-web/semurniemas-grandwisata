@@ -1255,10 +1255,6 @@ export function computeBekasiSummary(entries: ExpenseEntry[]): BekasiExpenseSumm
   };
 }
 
-export function sumExpenses(entries: ExpenseEntry[]): number {
-  return entries.reduce((s, e) => (isCashTopUp(e) ? s : s + e.nominal), 0);
-}
-
 /**
  * Generates sequential buyer receipt number e.g. NOTA-LM-20261226-001.
  */

@@ -129,7 +129,6 @@ export interface StockItem {
 }
 
 export type ExpenseType = 'KELUAR' | 'TAMBAH_SALDO';
-export type BekasiCategory = 'CASH' | 'TRANSFER';
 
 export interface ExpenseEntry {
   id: string;

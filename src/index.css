@@ -29,10 +29,6 @@
     color: #f4efe4;
     overflow-x: hidden;
   }
-
-  .tabular-nums {
-    font-variant-numeric: tabular-nums;
-  }
 }
 
 .font-num {
@@ -83,25 +79,25 @@
 
 /* Smoked architectural glass surface tokens */
 .glass-sidebar {
-  background: linear-gradient(180deg, rgba(10, 12, 16, 0.72) 0%, rgba(12, 11, 9, 0.80) 100%);
-  backdrop-filter: blur(22px) saturate(145%);
-  -webkit-backdrop-filter: blur(22px) saturate(145%);
+  background: linear-gradient(180deg, rgba(10, 12, 16, 0.78) 0%, rgba(12, 11, 9, 0.84) 100%);
+  backdrop-filter: blur(12px) saturate(130%);
+  -webkit-backdrop-filter: blur(12px) saturate(130%);
   border-right: 1px solid rgba(226, 194, 122, 0.22);
   box-shadow: 12px 0 38px -20px rgba(0, 0, 0, 0.72);
 }
 
 .glass-header {
-  background: rgba(12, 15, 20, 0.52);
-  backdrop-filter: blur(20px) saturate(150%);
-  -webkit-backdrop-filter: blur(20px) saturate(150%);
+  background: rgba(12, 15, 20, 0.62);
+  backdrop-filter: blur(10px) saturate(130%);
+  -webkit-backdrop-filter: blur(10px) saturate(130%);
   border-bottom: 1px solid rgba(226, 194, 122, 0.22);
   box-shadow: 0 10px 30px -18px rgba(0, 0, 0, 0.62), inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }
 
 .glass-card {
-  background: linear-gradient(155deg, rgba(22, 27, 36, 0.46) 0%, rgba(12, 14, 19, 0.58) 100%);
-  backdrop-filter: blur(18px) saturate(150%);
-  -webkit-backdrop-filter: blur(18px) saturate(150%);
+  background: linear-gradient(155deg, rgba(22, 27, 36, 0.54) 0%, rgba(12, 14, 19, 0.64) 100%);
+  backdrop-filter: blur(10px) saturate(130%);
+  -webkit-backdrop-filter: blur(10px) saturate(130%);
   border: 1px solid rgba(226, 194, 122, 0.24);
   box-shadow:
     0 18px 42px -20px rgba(0, 0, 0, 0.72),
@@ -120,12 +116,12 @@
 .glass-hero {
   background: linear-gradient(
     145deg,
-    rgba(36, 28, 16, 0.62) 0%,
-    rgba(14, 17, 22, 0.66) 54%,
-    rgba(20, 28, 39, 0.64) 100%
+    rgba(36, 28, 16, 0.68) 0%,
+    rgba(14, 17, 22, 0.72) 54%,
+    rgba(20, 28, 39, 0.68) 100%
   );
-  backdrop-filter: blur(20px) saturate(160%);
-  -webkit-backdrop-filter: blur(20px) saturate(160%);
+  backdrop-filter: blur(12px) saturate(135%);
+  -webkit-backdrop-filter: blur(12px) saturate(135%);
   border: 1px solid rgba(238, 198, 108, 0.42);
   box-shadow:
     0 24px 54px -20px rgba(0, 0, 0, 0.78),
@@ -134,9 +130,9 @@
 }
 
 .glass-bar {
-  background: linear-gradient(120deg, rgba(20, 24, 32, 0.50) 0%, rgba(14, 16, 20, 0.58) 100%);
-  backdrop-filter: blur(18px) saturate(150%);
-  -webkit-backdrop-filter: blur(18px) saturate(150%);
+  background: linear-gradient(120deg, rgba(20, 24, 32, 0.58) 0%, rgba(14, 16, 20, 0.66) 100%);
+  backdrop-filter: blur(10px) saturate(130%);
+  -webkit-backdrop-filter: blur(10px) saturate(130%);
   border: 1px solid rgba(226, 194, 122, 0.25);
   box-shadow:
     0 12px 32px -18px rgba(0, 0, 0, 0.66),
@@ -176,38 +172,29 @@
   display: none;
 }
 
-/* Frosted translucent glass adaptation across all secondary ledger views (Sheets 1-7, Laporan, Riset) */
+/* Frosted translucent glass adaptation across secondary ledger views (avoids heavy stacked blurs) */
 .glass-ledger :is(.bg-white, [class*="bg-white/"]) {
-  background-color: rgba(252, 249, 242, 0.84) !important;
-  backdrop-filter: blur(20px) saturate(145%);
-  -webkit-backdrop-filter: blur(20px) saturate(145%);
+  background-color: rgba(252, 249, 242, 0.90) !important;
   border-color: rgba(226, 194, 122, 0.38) !important;
   box-shadow:
-    0 12px 30px -18px rgba(0, 0, 0, 0.48),
+    0 12px 26px -18px rgba(0, 0, 0, 0.42),
     inset 0 1px 0 rgba(255, 255, 255, 0.68);
 }
 
 .glass-ledger :is(.bg-\[\#FAF7F0\], .bg-\[\#F8F5EE\], .bg-\[\#F5F1E8\]) {
-  background-color: rgba(247, 241, 229, 0.78) !important;
+  background-color: rgba(247, 241, 229, 0.84) !important;
 }
 
 .glass-ledger :is(input, select, textarea) {
-  background-color: rgba(255, 253, 249, 0.92) !important;
+  background-color: rgba(255, 253, 249, 0.95) !important;
 }
 
 .glass-ledger thead tr {
-  background-color: rgba(244, 236, 218, 0.82) !important;
+  background-color: rgba(244, 236, 218, 0.88) !important;
 }
 
 .glass-ledger tbody tr:hover {
-  background-color: rgba(252, 245, 228, 0.88) !important;
-}
-
-.glass-stage .sheet-card-surface {
-  background: rgba(252, 249, 242, 0.84);
-  backdrop-filter: blur(20px) saturate(145%);
-  -webkit-backdrop-filter: blur(20px) saturate(145%);
-  border-color: rgba(226, 194, 122, 0.38);
+  background-color: rgba(252, 245, 228, 0.92) !important;
 }
 
 @media (prefers-reduced-motion: reduce) {

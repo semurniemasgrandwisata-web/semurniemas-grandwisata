@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -124,8 +124,12 @@ export function RekapanPembelianView({
   onImportCSV: (file: File) => void;
 }) {
   const f = useSheetFilter();
+  const [categoryFilter, setCategoryFilter] = useState<string>('ALL');
+  const [paymentFilter, setPaymentFilter] = useState<'ALL' | 'CASH' | 'TRANSFER' | 'CAMPURAN'>(
+    'ALL'
+  );
 
-  const filtered = useMemo(
+  const searchFiltered = useMemo(
     () =>
       filterByDateAndQuery(
         purchases,
@@ -136,6 +140,89 @@ export function RekapanPembelianView({
       ).sort((a, b) => a.no - b.no),
     [purchases, f.applied]
   );
+
+  const categoryOptions = useMemo(() => {
+    const preferredOrder = ['PERHIASAN', 'LOGAM MULIA', 'TEMBAKAN', 'LAINNYA'];
+    const found = new Set<string>();
+    for (const p of purchases) {
+      const cat = String(p.kategori || '').trim().toUpperCase();
+      if (cat) found.add(cat);
+    }
+    const ordered: string[] = [];
+    for (const cat of preferredOrder) {
+      if (found.has(cat)) {
+        ordered.push(cat);
+        found.delete(cat);
+      }
+    }
+    const extras = Array.from(found).sort((a, b) => a.localeCompare(b, 'id'));
+    return [...ordered, ...extras];
+  }, [purchases]);
+
+  const categoryCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const p of searchFiltered) {
+      const cat = String(p.kategori || '').trim().toUpperCase();
+      if (cat) counts[cat] = (counts[cat] || 0) + 1;
+    }
+    return counts;
+  }, [searchFiltered]);
+
+  const paymentCounts = useMemo(() => {
+    let cash = 0;
+    let transfer = 0;
+    let campuran = 0;
+    for (const p of searchFiltered) {
+      if (categoryFilter !== 'ALL' && String(p.kategori || '').trim().toUpperCase() !== categoryFilter) {
+        continue;
+      }
+      const hasCash = p.pembayaranCash > 0;
+      const hasTransfer = p.pembayaranTransferAdmin > 0;
+      if (hasCash && hasTransfer) campuran += 1;
+      else if (hasCash) cash += 1;
+      else if (hasTransfer) transfer += 1;
+    }
+    return { cash, transfer, campuran };
+  }, [searchFiltered, categoryFilter]);
+
+  const filtered = useMemo(
+    () =>
+      searchFiltered.filter((p) => {
+        if (
+          categoryFilter !== 'ALL' &&
+          String(p.kategori || '').trim().toUpperCase() !== categoryFilter
+        ) {
+          return false;
+        }
+        if (paymentFilter !== 'ALL') {
+          const hasCash = p.pembayaranCash > 0;
+          const hasTransfer = p.pembayaranTransferAdmin > 0;
+          if (paymentFilter === 'CASH' && !(hasCash && !hasTransfer)) return false;
+          if (paymentFilter === 'TRANSFER' && !(!hasCash && hasTransfer)) return false;
+          if (paymentFilter === 'CAMPURAN' && !(hasCash && hasTransfer)) return false;
+        }
+        return true;
+      }),
+    [searchFiltered, categoryFilter, paymentFilter]
+  );
+
+  const hasQuickFilter = categoryFilter !== 'ALL' || paymentFilter !== 'ALL';
+
+  const handleResetAll = () => {
+    f.reset();
+    setCategoryFilter('ALL');
+    setPaymentFilter('ALL');
+  };
+
+  const handleSelectCategory = (cat: string) => {
+    setCategoryFilter(cat);
+    f.setPage(1);
+  };
+
+  const handleSelectPayment = (mode: 'ALL' | 'CASH' | 'TRANSFER' | 'CAMPURAN') => {
+    setPaymentFilter(mode);
+    f.setPage(1);
+  };
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const paged = filtered.slice((f.page - 1) * PAGE_SIZE, f.page * PAGE_SIZE);
@@ -208,17 +295,125 @@ export function RekapanPembelianView({
     downloadTextFile('rekapan-pembelian-emas-semurni.csv', csv);
   };
 
+  const categoryLabel = (cat: string) => {
+    if (cat === 'LOGAM MULIA') return 'Logam Mulia';
+    return cat
+      .toLowerCase()
+      .split(/\s+/)
+      .map((w) => (w ? w[0].toUpperCase() + w.slice(1) : ''))
+      .join(' ');
+  };
+
   return (
     <div className="space-y-4">
-      <FilterToolbar
-        draft={f.draft}
-        onChangeDraft={f.setDraft}
-        onApply={f.apply}
-        onReset={f.reset}
-        onExportCSV={exportCSV}
-        onImportCSV={onImportCSV}
-        placeholder="Cari tanggal, no. nota, kategori, kadar, bank, nama/no. rekening, metode bayar..."
-      />
+      <div className="space-y-3">
+        <FilterToolbar
+          draft={f.draft}
+          onChangeDraft={f.setDraft}
+          onApply={f.apply}
+          onReset={handleResetAll}
+          onExportCSV={exportCSV}
+          onImportCSV={onImportCSV}
+          placeholder="Cari tanggal, no. nota, kategori, kadar, bank, nama/no. rekening, metode bayar..."
+        />
+
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E6DFD0] bg-white px-4 py-3">
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-2.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="mr-1 text-[11px] font-bold uppercase tracking-wide text-[#7D7058]">
+                Kategori:
+              </span>
+              <button
+                type="button"
+                onClick={() => handleSelectCategory('ALL')}
+                className={`h-7 rounded-lg px-2.5 text-[11.5px] font-semibold transition ${
+                  categoryFilter === 'ALL'
+                    ? 'bg-[#16120B] text-[#F4D078]'
+                    : 'bg-[#F5F1E8] text-[#5C513D] hover:bg-[#EAE2D1]'
+                }`}
+              >
+                Semua <span className="font-num opacity-80">({searchFiltered.length})</span>
+              </button>
+              {categoryOptions.map((cat) => (
+                <button
+                  key={cat}
+                  type="button"
+                  onClick={() => handleSelectCategory(cat)}
+                  className={`h-7 rounded-lg px-2.5 text-[11.5px] font-semibold transition ${
+                    categoryFilter === cat
+                      ? 'bg-[#16120B] text-[#F4D078]'
+                      : 'bg-[#F5F1E8] text-[#5C513D] hover:bg-[#EAE2D1]'
+                  }`}
+                >
+                  {categoryLabel(cat)}{' '}
+                  <span className="font-num opacity-80">({categoryCounts[cat] || 0})</span>
+                </button>
+              ))}
+            </div>
+
+            <div className="hidden h-5 w-px bg-[#E6DFD0] md:block" aria-hidden="true" />
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="mr-1 text-[11px] font-bold uppercase tracking-wide text-[#7D7058]">
+                Pembayaran:
+              </span>
+              {(
+                [
+                  { id: 'ALL', label: 'Semua', activeCls: 'bg-[#16120B] text-[#F4D078]' },
+                  {
+                    id: 'CASH',
+                    label: 'Cash',
+                    count: paymentCounts.cash,
+                    activeCls: 'bg-[#B88719] text-white',
+                  },
+                  {
+                    id: 'TRANSFER',
+                    label: 'Transfer',
+                    count: paymentCounts.transfer,
+                    activeCls: 'bg-[#1D4ED8] text-white',
+                  },
+                  {
+                    id: 'CAMPURAN',
+                    label: 'Campuran',
+                    count: paymentCounts.campuran,
+                    activeCls: 'bg-[#16794B] text-white',
+                  },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => handleSelectPayment(opt.id)}
+                  className={`h-7 rounded-lg px-2.5 text-[11.5px] font-semibold transition ${
+                    paymentFilter === opt.id
+                      ? opt.activeCls
+                      : 'bg-[#F5F1E8] text-[#5C513D] hover:bg-[#EAE2D1]'
+                  }`}
+                >
+                  {opt.label}
+                  {'count' in opt && (
+                    <span className="font-num ml-1 opacity-80">({opt.count})</span>
+                  )}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {hasQuickFilter && (
+            <button
+              type="button"
+              onClick={() => {
+                setCategoryFilter('ALL');
+                setPaymentFilter('ALL');
+                f.setPage(1);
+              }}
+              className="text-[11.5px] font-semibold text-[#9F710F] underline-offset-2 hover:underline"
+            >
+              Reset Filter Cepat
+            </button>
+          )}
+        </div>
+      </div>
 
       <ScrollReveal>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">

@@ -9,11 +9,6 @@ const rupiahFormatter = new Intl.NumberFormat('id-ID', {
   maximumFractionDigits: 0,
 });
 
-const numberIdFormatter = new Intl.NumberFormat('id-ID', {
-  minimumFractionDigits: 0,
-  maximumFractionDigits: 0,
-});
-
 export function formatRupiah(value: number): string {
   const safe = Number.isFinite(value) ? value : 0;
   return rupiahFormatter.format(Math.round(safe));
@@ -33,11 +28,6 @@ export function formatCompactRupiah(value: number): string {
     return `${sign}Rp${(abs / 1_000).toFixed(0)} rb`;
   }
   return rupiahFormatter.format(Math.round(safe));
-}
-
-export function formatNumberID(value: number): string {
-  const safe = Number.isFinite(value) ? value : 0;
-  return numberIdFormatter.format(Math.round(safe));
 }
 
 export function formatGram(value: number, decimals = 3): string {
