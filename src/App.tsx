@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { User } from 'firebase/auth';
-import { Cloud, CloudUpload, FileCode2, FileSpreadsheet, LogOut, Menu } from 'lucide-react';
+import { CloudUpload, FileSpreadsheet, LogOut, Menu } from 'lucide-react';
 import { AiToolsView } from './components/AiToolsView';
 import { DashboardView } from './components/DashboardView';
 import { GoogleSyncModal } from './components/GoogleSyncModal';
@@ -63,6 +63,29 @@ import {
   syncBankAccountAcrossPurchases,
 } from './utils/calculations';
 import { formatTimestampID } from './utils/formatters';
+
+function GoogleLogoIcon({ className = 'h-3.5 w-3.5 shrink-0' }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 48 48" className={className} aria-hidden="true">
+      <path
+        fill="#EA4335"
+        d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
+      />
+      <path
+        fill="#4285F4"
+        d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
+      />
+      <path
+        fill="#FBBC05"
+        d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
+      />
+      <path
+        fill="#34A853"
+        d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
+      />
+    </svg>
+  );
+}
 
 const STORAGE_KEY = 'semurni_grand_wisata_ledger_v1';
 const LINKED_SHEET_KEY = 'semurni_linked_spreadsheet_meta_v1';
@@ -718,6 +741,30 @@ export default function App() {
     );
   };
 
+  const handleSaveExpensesBatch = (target: 'CASH' | 'BEKASI', items: ExpenseEntry[]) => {
+    if (items.length === 0) return;
+    const key = target === 'CASH' ? 'pengeluaranCash' : 'pengeluaranBekasi';
+    touch((prev) => ({
+      ...prev,
+      [key]: [...prev[key], ...items],
+    }));
+    runCloud(async (uid) => {
+      for (const item of items) await upsertExpenseDoc(uid, target, item);
+    });
+    const isTopUp = target === 'CASH' && items[0].tipe === 'TAMBAH_SALDO';
+    const notaLabel = items[0].kodeNota && items[0].kodeNota !== '-' ? ` (Nota ${items[0].kodeNota})` : '';
+    const sheetLabel = target === 'CASH' ? 'Cash' : 'Bekasi';
+    showToast(
+      items.length > 1
+        ? isTopUp
+          ? `${items.length} item saldo Cash${notaLabel} ditambahkan.`
+          : `${items.length} item pengeluaran ${sheetLabel}${notaLabel} ditambahkan.`
+        : isTopUp
+        ? `Saldo Cash${notaLabel} ditambahkan.`
+        : `Pengeluaran ${sheetLabel}${notaLabel} ditambahkan.`
+    );
+  };
+
   const handleDeleteExpense = (target: 'CASH' | 'BEKASI', id: string) => {
     const key = target === 'CASH' ? 'pengeluaranCash' : 'pengeluaranBekasi';
     touch((prev) => ({
@@ -795,7 +842,7 @@ export default function App() {
               </span>
               {googleUser ? (
                 <div className="hidden items-center gap-1.5 rounded-lg border border-[#34D399]/35 bg-[#0F2C20]/75 px-2.5 py-1 text-[11.5px] font-semibold text-[#86EFAC] backdrop-blur-md md:flex">
-                  <Cloud className="h-3.5 w-3.5 shrink-0" />
+                  <GoogleLogoIcon className="h-3.5 w-3.5 shrink-0" />
                   <span className="max-w-[130px] truncate">{googleUser.email?.split('@')[0]}</span>
                   <button
                     type="button"
@@ -814,8 +861,8 @@ export default function App() {
                   disabled={isSigningIn}
                   className="hidden h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-white/18 bg-white/8 px-3 text-[12px] font-semibold text-[#F4EFE4] backdrop-blur-md transition hover:bg-white/14 disabled:opacity-60 sm:inline-flex"
                 >
-                  <Cloud className="h-3.5 w-3.5 text-[#7CB7FF]" />
-                  {isSigningIn ? 'Masuk...' : 'Sign in'}
+                  <GoogleLogoIcon className="h-3.5 w-3.5 shrink-0" />
+                  {isSigningIn ? 'Masuk...' : 'Sign in Google'}
                 </button>
               )}
               <MagneticButton
@@ -832,13 +879,6 @@ export default function App() {
                 </span>
               </MagneticButton>
               <PWAInstallButton />
-              <MagneticButton
-                onClick={() => setModal({ type: 'gas_export' })}
-                className="inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-[#E6BC5A]/45 bg-gradient-to-b from-[#3A2D17]/90 to-[#1B150B]/95 px-3.5 text-[12px] font-bold text-[#F5D37F] shadow-[inset_0_1px_0_rgba(255,238,190,0.22)] hover:from-[#4A391E] hover:to-[#241C0E]"
-              >
-                <FileCode2 className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">Google Script</span>
-              </MagneticButton>
             </div>
           </div>
         </header>
@@ -969,6 +1009,7 @@ export default function App() {
           onSaveStockBuy={handleSaveStockBuy}
           onSellStock={handleSellStock}
           onSaveExpense={handleSaveExpense}
+          onSaveExpensesBatch={handleSaveExpensesBatch}
         />
 
         <GoogleSyncModal

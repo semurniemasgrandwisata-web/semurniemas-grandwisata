@@ -56,6 +56,7 @@ interface TransactionModalsProps {
     tanggalJual: string
   ) => void;
   onSaveExpense: (target: 'CASH' | 'BEKASI', item: ExpenseEntry, isEdit: boolean) => void;
+  onSaveExpensesBatch: (target: 'CASH' | 'BEKASI', items: ExpenseEntry[]) => void;
 }
 
 const inputCls =
@@ -1464,22 +1465,58 @@ function StockSellModal({
   );
 }
 
-/* ---------- 5. Modal Pengeluaran Cash / Bekasi ---------- */
+/* ---------- 5. Modal Pengeluaran Cash / Bekasi (Multi-Item Tanggal & Nota Sama) ---------- */
+interface ExpenseDraftItem {
+  key: string;
+  kategori: 'CASH' | 'TRANSFER';
+  keterangan: string;
+  penerima: string;
+  banyaknya: string;
+  hargaSatuan: string;
+  nominal: string;
+  catatan: string;
+}
+
+function makeEmptyExpenseDraftItem(key: string, defaultKategori: 'CASH' | 'TRANSFER' = 'CASH'): ExpenseDraftItem {
+  return {
+    key,
+    kategori: defaultKategori,
+    keterangan: '',
+    penerima: '',
+    banyaknya: '',
+    hargaSatuan: '',
+    nominal: '',
+    catatan: '',
+  };
+}
+
+function parseExpenseQty(raw: string): number {
+  const m = raw.trim().match(/^(\d+(?:[.,]\d+)?)/);
+  if (!m) return 0;
+  const n = Number(m[1].replace(',', '.'));
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
 function ExpenseFormModal({
   target,
   initialTipe,
   existing,
+  allEntries,
   nextNo,
   onSave,
+  onSaveBatch,
   onClose,
 }: {
   target: 'CASH' | 'BEKASI';
   initialTipe?: 'KELUAR' | 'TAMBAH_SALDO';
   existing?: ExpenseEntry;
+  allEntries: ExpenseEntry[];
   nextNo: number;
   onSave: (target: 'CASH' | 'BEKASI', item: ExpenseEntry, isEdit: boolean) => void;
+  onSaveBatch: (target: 'CASH' | 'BEKASI', items: ExpenseEntry[]) => void;
   onClose: () => void;
 }) {
+  const isEdit = Boolean(existing);
   const isCash = target === 'CASH';
   const [tipe, setTipe] = useState<'KELUAR' | 'TAMBAH_SALDO'>(
     existing?.tipe === 'TAMBAH_SALDO' ? 'TAMBAH_SALDO' : initialTipe || 'KELUAR'
@@ -1487,33 +1524,90 @@ function ExpenseFormModal({
   const isTopUp = isCash && tipe === 'TAMBAH_SALDO';
 
   const [tanggal, setTanggal] = useState(existing?.tanggal || getTodayISO());
-  const [kodeNota, setKodeNota] = useState(existing?.kodeNota || '');
-  const [kategori, setKategori] = useState<'CASH' | 'TRANSFER'>(() =>
-    String(existing?.kategori || '').toUpperCase().includes('TRAN') ? 'TRANSFER' : 'CASH'
+  const [kodeNota, setKodeNota] = useState(
+    existing?.kodeNota && existing.kodeNota !== '-' ? existing.kodeNota : ''
   );
-  const [keterangan, setKeterangan] = useState(existing?.keterangan || '');
-  const [penerima, setPenerima] = useState(existing?.penerima || '');
-  const [banyaknya, setBanyaknya] = useState(
-    existing?.banyaknya ||
-      (!isCash && existing?.penerima && existing.penerima !== '-' ? existing.penerima : '')
-  );
-  const [hargaSatuan, setHargaSatuan] = useState(
-    existing?.hargaSatuan && existing.hargaSatuan > 0 ? String(existing.hargaSatuan) : ''
-  );
-  const [nominal, setNominal] = useState(String(existing?.nominal ?? ''));
-  const [catatan, setCatatan] = useState(existing?.catatan || '');
+  const [error, setError] = useState('');
 
-  const parseQty = (raw: string): number => {
-    const m = raw.trim().match(/^(\d+(?:[.,]\d+)?)/);
-    if (!m) return 0;
-    const n = Number(m[1].replace(',', '.'));
-    return Number.isFinite(n) && n > 0 ? n : 0;
+  const [items, setItems] = useState<ExpenseDraftItem[]>(() =>
+    existing
+      ? [
+          {
+            key: existing.id,
+            kategori: String(existing.kategori || '').toUpperCase().includes('TRAN')
+              ? 'TRANSFER'
+              : 'CASH',
+            keterangan: existing.keterangan || '',
+            penerima: existing.penerima || '',
+            banyaknya:
+              existing.banyaknya ||
+              (!isCash && existing.penerima && existing.penerima !== '-' ? existing.penerima : ''),
+            hargaSatuan:
+              existing.hargaSatuan && existing.hargaSatuan > 0 ? String(existing.hargaSatuan) : '',
+            nominal: String(existing.nominal ?? ''),
+            catatan: existing.catatan || '',
+          },
+        ]
+      : [makeEmptyExpenseDraftItem('exp-1', 'CASH')]
+  );
+
+  // Recent distinct receipt codes for fast selection
+  const existingNotas = useMemo(() => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (let i = allEntries.length - 1; i >= 0; i -= 1) {
+      const code = (allEntries[i].kodeNota || '').trim();
+      if (!code || code === '-' || seen.has(code.toUpperCase())) continue;
+      seen.add(code.toUpperCase());
+      out.push(code);
+      if (out.length >= 25) break;
+    }
+    return out;
+  }, [allEntries]);
+
+  // Notice when user enters a date/receipt already recorded in this sheet
+  const existingMatchCount = useMemo(() => {
+    if (isEdit) return 0;
+    const cleanNota = kodeNota.trim().toUpperCase();
+    return allEntries.filter((entry) => {
+      if (cleanNota && cleanNota !== '-') {
+        return entry.tanggal === tanggal && (entry.kodeNota || '').trim().toUpperCase() === cleanNota;
+      }
+      return entry.tanggal === tanggal;
+    }).length;
+  }, [allEntries, isEdit, kodeNota, tanggal]);
+
+  const updateItem = (key: string, patch: Partial<ExpenseDraftItem>) => {
+    setItems((prev) => prev.map((it) => (it.key === key ? { ...it, ...patch } : it)));
+    setError('');
   };
 
-  const qtyPreview = parseQty(banyaknya);
-  const hargaSatuanNum = Math.max(0, Math.round(Number(hargaSatuan) || 0));
-  const autoTotalPreview =
-    !isCash && qtyPreview > 0 && hargaSatuanNum > 0 ? Math.round(qtyPreview * hargaSatuanNum) : 0;
+  const addItemRow = () => {
+    setItems((prev) => {
+      const lastKategori = prev[prev.length - 1]?.kategori || 'CASH';
+      return [
+        ...prev,
+        makeEmptyExpenseDraftItem(`exp-${Date.now()}-${prev.length + 1}`, lastKategori),
+      ];
+    });
+  };
+
+  const removeItemRow = (key: string) => {
+    setItems((prev) => (prev.length > 1 ? prev.filter((it) => it.key !== key) : prev));
+  };
+
+  const summary = useMemo(() => {
+    let totalNominal = 0;
+    for (const it of items) {
+      const qty = parseExpenseQty(it.banyaknya);
+      const hs = Math.max(0, Math.round(Number(it.hargaSatuan) || 0));
+      const autoTotal = !isCash && qty > 0 && hs > 0 ? Math.round(qty * hs) : 0;
+      const resolved =
+        Number(it.nominal) > 0 ? Math.round(Number(it.nominal)) : autoTotal > 0 ? autoTotal : 0;
+      totalNominal += resolved;
+    }
+    return { totalNominal };
+  }, [isCash, items]);
 
   const modalTitle = isCash
     ? isTopUp
@@ -1527,214 +1621,421 @@ function ExpenseFormModal({
     ? 'Edit Pengeluaran Bekasi'
     : 'Tambah Pengeluaran Bekasi';
 
+  const modalSubtitle = !isEdit
+    ? 'Isi Tanggal & Kode Nota cukup sekali di atas, lalu gunakan tombol + Tambah Item untuk beberapa barang/baris pada nota atau tanggal yang sama.'
+    : undefined;
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const resolvedNominal =
-      Number(nominal) > 0 ? Math.round(Number(nominal)) : autoTotalPreview > 0 ? autoTotalPreview : 0;
-    if (!keterangan.trim() || resolvedNominal <= 0) return;
-    const entry: ExpenseEntry = {
-      id: existing?.id || `${target.toLowerCase()}-${Date.now()}`,
-      no: existing?.no || nextNo,
-      tanggal,
-      kodeNota: kodeNota.trim() || '-',
-      kategori: isCash ? (isTopUp ? 'SALDO' : '-') : kategori,
-      keterangan: keterangan.trim(),
-      penerima: isCash ? penerima.trim() || '-' : '-',
-      nominal: resolvedNominal,
-      catatan: catatan.trim(),
-    };
-    if (isCash) {
-      entry.tipe = tipe;
-    } else {
-      if (banyaknya.trim() && banyaknya.trim() !== '-') {
-        entry.banyaknya = banyaknya.trim();
+    const cleanNota = kodeNota.trim() || '-';
+    const built: ExpenseEntry[] = [];
+
+    for (let i = 0; i < items.length; i += 1) {
+      const it = items[i];
+      const qty = parseExpenseQty(it.banyaknya);
+      const hs = Math.max(0, Math.round(Number(it.hargaSatuan) || 0));
+      const autoTotal = !isCash && qty > 0 && hs > 0 ? Math.round(qty * hs) : 0;
+      const resolvedNominal =
+        Number(it.nominal) > 0 ? Math.round(Number(it.nominal)) : autoTotal > 0 ? autoTotal : 0;
+
+      if (!it.keterangan.trim()) {
+        setError(`Baris item #${i + 1}: Keterangan wajib diisi.`);
+        return;
       }
-      if (hargaSatuanNum > 0) {
-        entry.hargaSatuan = hargaSatuanNum;
+      if (resolvedNominal <= 0) {
+        setError(`Baris item #${i + 1}: Nominal harus lebih dari 0.`);
+        return;
       }
+
+      const entry: ExpenseEntry = {
+        id: existing ? existing.id : `${target.toLowerCase()}-${Date.now()}-${i}`,
+        no: existing ? existing.no : nextNo + i,
+        tanggal,
+        kodeNota: cleanNota,
+        kategori: isCash ? (isTopUp ? 'SALDO' : '-') : it.kategori,
+        keterangan: it.keterangan.trim(),
+        penerima: isCash ? it.penerima.trim() || '-' : '-',
+        nominal: resolvedNominal,
+        catatan: it.catatan.trim(),
+      };
+      if (isCash) {
+        entry.tipe = tipe;
+      } else {
+        if (it.banyaknya.trim() && it.banyaknya.trim() !== '-') {
+          entry.banyaknya = it.banyaknya.trim();
+        }
+        if (hs > 0) {
+          entry.hargaSatuan = hs;
+        }
+      }
+      built.push(entry);
     }
-    onSave(target, entry, Boolean(existing));
+
+    if (existing) {
+      onSave(target, built[0], true);
+    } else {
+      onSaveBatch(target, built);
+    }
     onClose();
   };
 
   return (
-    <ModalFrame title={modalTitle} onClose={onClose}>
+    <ModalFrame title={modalTitle} subtitle={modalSubtitle} onClose={onClose} wide={!isEdit}>
       <form onSubmit={handleSubmit} className="space-y-4">
-        {isCash && (
-          <div>
-            <span className={labelCls}>Tipe Transaksi Cash</span>
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => setTipe('TAMBAH_SALDO')}
-                className={`h-9 rounded-lg border text-[12.5px] font-bold transition ${
-                  tipe === 'TAMBAH_SALDO'
-                    ? 'border-[#16794B] bg-[#16794B] text-white'
-                    : 'border-[#DED6C5] bg-[#FAF7F0] text-[#5C513D] hover:bg-[#EFE8DA]'
-                }`}
-              >
-                + Tambah Saldo
-              </button>
-              <button
-                type="button"
-                onClick={() => setTipe('KELUAR')}
-                className={`h-9 rounded-lg border text-[12.5px] font-bold transition ${
-                  tipe === 'KELUAR'
-                    ? 'border-[#B88719] bg-[#B88719] text-white'
-                    : 'border-[#DED6C5] bg-[#FAF7F0] text-[#5C513D] hover:bg-[#EFE8DA]'
-                }`}
-              >
-                − Pengeluaran Cash
-              </button>
-            </div>
+        {error && (
+          <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-[12.5px] font-medium text-red-700">
+            {error}
           </div>
         )}
 
-        <div className="grid grid-cols-2 gap-3">
-          <div>
-            <label htmlFor="ex-tgl" className={labelCls}>Tanggal</label>
-            <input id="ex-tgl" type="date" value={tanggal} onChange={(e) => setTanggal(e.target.value)} className={`${inputCls} font-num`} required />
+        {/* Shared Header (Tanggal & Kode Nota entered once) */}
+        <div className="space-y-3 rounded-xl border border-[#E6DFD0] bg-[#FAF7F0] p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[12px] font-bold text-[#1A1610]">
+              Informasi Tanggal &amp; Nota (Berlaku untuk semua item)
+            </span>
+            {!isEdit && existingMatchCount > 0 && (
+              <span className="rounded-md border border-[#E5C982] bg-[#FCF3DC] px-2 py-0.5 text-[11px] font-semibold text-[#7F590C]">
+                {kodeNota.trim()
+                  ? `Nota "${kodeNota.trim()}" (${formatDateID(tanggal)}): sudah ada ${existingMatchCount} baris`
+                  : `Tanggal ${formatDateID(tanggal)}: sudah ada ${existingMatchCount} baris`}
+              </span>
+            )}
           </div>
-          <div>
-            <label htmlFor="ex-nota" className={labelCls}>Kode Nota</label>
-            <input
-              id="ex-nota"
-              type="text"
-              placeholder={isTopUp ? 'SLD-01' : isCash ? 'CSH-01' : 'BKS-01'}
-              value={kodeNota}
-              onChange={(e) => setKodeNota(e.target.value)}
-              className={`${inputCls} font-num`}
-            />
-          </div>
-        </div>
 
-        {isCash ? (
-          <div>
-            <label htmlFor="ex-nominal" className={labelCls}>Nominal (Rp)</label>
-            <input id="ex-nominal" type="number" min="1" value={nominal} onChange={(e) => setNominal(e.target.value)} className={`${inputCls} font-num font-semibold`} required />
-          </div>
-        ) : (
+          {isCash && (
+            <div>
+              <span className={labelCls}>Tipe Transaksi Cash</span>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setTipe('TAMBAH_SALDO')}
+                  className={`h-9 rounded-lg border text-[12.5px] font-bold transition ${
+                    tipe === 'TAMBAH_SALDO'
+                      ? 'border-[#16794B] bg-[#16794B] text-white'
+                      : 'border-[#DED6C5] bg-white text-[#5C513D] hover:bg-[#EFE8DA]'
+                  }`}
+                >
+                  + Tambah Saldo
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTipe('KELUAR')}
+                  className={`h-9 rounded-lg border text-[12.5px] font-bold transition ${
+                    tipe === 'KELUAR'
+                      ? 'border-[#B88719] bg-[#B88719] text-white'
+                      : 'border-[#DED6C5] bg-white text-[#5C513D] hover:bg-[#EFE8DA]'
+                  }`}
+                >
+                  − Pengeluaran Cash
+                </button>
+              </div>
+            </div>
+          )}
+
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label htmlFor="ex-kat" className={labelCls}>Kategori</label>
-              <select
-                id="ex-kat"
-                value={kategori}
-                onChange={(e) => setKategori(e.target.value === 'TRANSFER' ? 'TRANSFER' : 'CASH')}
-                className={inputCls}
-              >
-                <option value="CASH">CASH</option>
-                <option value="TRANSFER">TRANSFER</option>
-              </select>
-            </div>
-            <div>
-              <div className="flex items-center justify-between">
-                <label htmlFor="ex-nominal" className={labelCls}>Nominal Total (Rp)</label>
-                {autoTotalPreview > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setNominal(String(autoTotalPreview))}
-                    className="mb-1 text-[10.5px] font-semibold text-[#7F590C] underline-offset-2 hover:underline"
-                  >
-                    Pakai {formatRupiah(autoTotalPreview)}
-                  </button>
-                )}
-              </div>
+              <label htmlFor="ex-tgl" className={labelCls}>Tanggal</label>
               <input
-                id="ex-nominal"
-                type="number"
-                min="1"
-                value={nominal}
-                onChange={(e) => setNominal(e.target.value)}
-                className={`${inputCls} font-num font-semibold`}
+                id="ex-tgl"
+                type="date"
+                value={tanggal}
+                onChange={(e) => setTanggal(e.target.value)}
+                className={`${inputCls} font-num`}
                 required
               />
             </div>
+            <div>
+              <label htmlFor="ex-nota" className={labelCls}>Kode Nota (Opsional)</label>
+              <input
+                id="ex-nota"
+                type="text"
+                list="ex-nota-list"
+                placeholder={isTopUp ? 'SLD-01' : isCash ? 'CSH-01' : 'BKS-01'}
+                value={kodeNota}
+                onChange={(e) => setKodeNota(e.target.value)}
+                className={`${inputCls} font-num`}
+              />
+              {existingNotas.length > 0 && (
+                <datalist id="ex-nota-list">
+                  {existingNotas.map((code) => (
+                    <option key={code} value={code} />
+                  ))}
+                </datalist>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* Multi-Item List */}
+        <div className="space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-[12.5px] font-bold text-[#1A1610]">
+              Daftar Item {isTopUp ? 'Saldo' : 'Pengeluaran'} ({items.length} item)
+            </p>
+            {!isEdit && (
+              <button
+                type="button"
+                onClick={addItemRow}
+                className="inline-flex h-8 items-center gap-1 rounded-lg bg-[#16794B] px-3 text-[12px] font-bold text-white hover:bg-[#146A42]"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Tambah Item (Nota Sama)
+              </button>
+            )}
+          </div>
+
+          <div className={`${!isEdit ? 'max-h-[38vh] overflow-y-auto pr-1' : ''} space-y-2.5`}>
+            {items.map((it, idx) => {
+              const qtyPreview = parseExpenseQty(it.banyaknya);
+              const hargaSatuanNum = Math.max(0, Math.round(Number(it.hargaSatuan) || 0));
+              const autoTotalPreview =
+                !isCash && qtyPreview > 0 && hargaSatuanNum > 0
+                  ? Math.round(qtyPreview * hargaSatuanNum)
+                  : 0;
+
+              return (
+                <div
+                  key={it.key}
+                  className="space-y-3 rounded-xl border border-[#E6DFD0] bg-white p-3.5"
+                >
+                  {!isEdit && (
+                    <div className="flex items-center justify-between border-b border-[#F2ECE0] pb-2">
+                      <span className="text-[11.5px] font-bold text-[#7F590C]">
+                        Item #{idx + 1} — {kodeNota.trim() ? `Nota ${kodeNota.trim()}` : formatDateID(tanggal)}
+                      </span>
+                      {items.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => removeItemRow(it.key)}
+                          aria-label={`Hapus item #${idx + 1}`}
+                          className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-semibold text-[#B91C1C] hover:bg-red-50"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                          Hapus
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  {isCash ? (
+                    <>
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                        <div className="sm:col-span-2">
+                          <label htmlFor={`ex-ket-${idx}`} className={labelCls}>Keterangan</label>
+                          <input
+                            id={`ex-ket-${idx}`}
+                            type="text"
+                            placeholder={
+                              isTopUp
+                                ? 'Contoh: Setor modal awal / top up kas'
+                                : 'Uraian pengeluaran / nama barang'
+                            }
+                            value={it.keterangan}
+                            onChange={(e) => updateItem(it.key, { keterangan: e.target.value })}
+                            className={inputCls}
+                            required
+                          />
+                        </div>
+                        <div>
+                          <label htmlFor={`ex-nominal-${idx}`} className={labelCls}>Nominal (Rp)</label>
+                          <input
+                            id={`ex-nominal-${idx}`}
+                            type="number"
+                            min="1"
+                            value={it.nominal}
+                            onChange={(e) => updateItem(it.key, { nominal: e.target.value })}
+                            className={`${inputCls} font-num font-semibold`}
+                            required
+                          />
+                        </div>
+                      </div>
+
+                      {isTopUp ? (
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                          <div>
+                            <label htmlFor={`ex-penerima-${idx}`} className={labelCls}>
+                              Sumber / Disetor Oleh
+                            </label>
+                            <input
+                              id={`ex-penerima-${idx}`}
+                              type="text"
+                              value={it.penerima}
+                              onChange={(e) => updateItem(it.key, { penerima: e.target.value })}
+                              className={inputCls}
+                            />
+                          </div>
+                          <div>
+                            <label htmlFor={`ex-catatan-${idx}`} className={labelCls}>Catatan Tambahan</label>
+                            <input
+                              id={`ex-catatan-${idx}`}
+                              type="text"
+                              value={it.catatan}
+                              onChange={(e) => updateItem(it.key, { catatan: e.target.value })}
+                              className={inputCls}
+                            />
+                          </div>
+                        </div>
+                      ) : (
+                        <div>
+                          <label htmlFor={`ex-catatan-${idx}`} className={labelCls}>Catatan Tambahan</label>
+                          <input
+                            id={`ex-catatan-${idx}`}
+                            type="text"
+                            value={it.catatan}
+                            onChange={(e) => updateItem(it.key, { catatan: e.target.value })}
+                            className={inputCls}
+                          />
+                        </div>
+                      )}
+                    </>
+                  ) : (
+                    <>
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-12">
+                        <div className="sm:col-span-3">
+                          <label htmlFor={`ex-kat-${idx}`} className={labelCls}>Kategori</label>
+                          <select
+                            id={`ex-kat-${idx}`}
+                            value={it.kategori}
+                            onChange={(e) =>
+                              updateItem(it.key, {
+                                kategori: e.target.value === 'TRANSFER' ? 'TRANSFER' : 'CASH',
+                              })
+                            }
+                            className={inputCls}
+                          >
+                            <option value="CASH">CASH</option>
+                            <option value="TRANSFER">TRANSFER</option>
+                          </select>
+                        </div>
+                        <div className="sm:col-span-5">
+                          <label htmlFor={`ex-ket-${idx}`} className={labelCls}>Keterangan</label>
+                          <input
+                            id={`ex-ket-${idx}`}
+                            type="text"
+                            placeholder="Uraian pengeluaran / nama barang"
+                            value={it.keterangan}
+                            onChange={(e) => updateItem(it.key, { keterangan: e.target.value })}
+                            className={inputCls}
+                            required
+                          />
+                        </div>
+                        <div className="sm:col-span-4">
+                          <div className="flex items-center justify-between">
+                            <label htmlFor={`ex-nominal-${idx}`} className={labelCls}>Nominal Total (Rp)</label>
+                            {autoTotalPreview > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => updateItem(it.key, { nominal: String(autoTotalPreview) })}
+                                className="mb-1 text-[10.5px] font-semibold text-[#7F590C] underline-offset-2 hover:underline"
+                              >
+                                Pakai {formatRupiah(autoTotalPreview)}
+                              </button>
+                            )}
+                          </div>
+                          <input
+                            id={`ex-nominal-${idx}`}
+                            type="number"
+                            min="1"
+                            value={it.nominal}
+                            onChange={(e) => updateItem(it.key, { nominal: e.target.value })}
+                            className={`${inputCls} font-num font-semibold`}
+                            required
+                          />
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                        <div>
+                          <label htmlFor={`ex-banyaknya-${idx}`} className={labelCls}>Banyaknya</label>
+                          <input
+                            id={`ex-banyaknya-${idx}`}
+                            type="text"
+                            placeholder="Contoh: 2 pcs / 1 dus"
+                            value={it.banyaknya}
+                            onChange={(e) => {
+                              const nextVal = e.target.value;
+                              const q = parseExpenseQty(nextVal);
+                              const patch: Partial<ExpenseDraftItem> = { banyaknya: nextVal };
+                              if (
+                                q > 0 &&
+                                hargaSatuanNum > 0 &&
+                                (!it.nominal || Number(it.nominal) === autoTotalPreview)
+                              ) {
+                                patch.nominal = String(Math.round(q * hargaSatuanNum));
+                              }
+                              updateItem(it.key, patch);
+                            }}
+                            className={inputCls}
+                          />
+                        </div>
+                        <div>
+                          <label htmlFor={`ex-harga-satuan-${idx}`} className={labelCls}>Harga Satuan (Rp)</label>
+                          <input
+                            id={`ex-harga-satuan-${idx}`}
+                            type="number"
+                            min="0"
+                            placeholder="Contoh: 25000"
+                            value={it.hargaSatuan}
+                            onChange={(e) => {
+                              const nextVal = e.target.value;
+                              const hs = Math.max(0, Math.round(Number(nextVal) || 0));
+                              const patch: Partial<ExpenseDraftItem> = { hargaSatuan: nextVal };
+                              if (
+                                qtyPreview > 0 &&
+                                hs > 0 &&
+                                (!it.nominal || Number(it.nominal) === autoTotalPreview)
+                              ) {
+                                patch.nominal = String(Math.round(qtyPreview * hs));
+                              }
+                              updateItem(it.key, patch);
+                            }}
+                            className={`${inputCls} font-num`}
+                          />
+                        </div>
+                        <div>
+                          <label htmlFor={`ex-catatan-${idx}`} className={labelCls}>Catatan Tambahan</label>
+                          <input
+                            id={`ex-catatan-${idx}`}
+                            type="text"
+                            value={it.catatan}
+                            onChange={(e) => updateItem(it.key, { catatan: e.target.value })}
+                            className={inputCls}
+                          />
+                        </div>
+                      </div>
+                    </>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Summary footer */}
+        {!isEdit && (
+          <div className="flex items-center justify-between rounded-xl border border-[#2C2314] bg-[#16120B] px-4 py-3 text-[#FCF6E6]">
+            <div>
+              <p className="text-[10.5px] text-[#BFB397]">Jumlah Baris</p>
+              <p className="font-num text-[14px] font-bold">{items.length} item</p>
+            </div>
+            <div className="text-right">
+              <p className="text-[10.5px] text-[#BFB397]">
+                Total Nominal ({kodeNota.trim() ? `Nota ${kodeNota.trim()}` : formatDateID(tanggal)})
+              </p>
+              <p className="font-num text-[15px] font-bold text-[#F4D078]">
+                {formatRupiah(summary.totalNominal)}
+              </p>
+            </div>
           </div>
         )}
 
-        <div>
-          <label htmlFor="ex-ket" className={labelCls}>Keterangan</label>
-          <input
-            id="ex-ket"
-            type="text"
-            placeholder={isTopUp ? 'Contoh: Setor modal awal / top up kas' : 'Uraian pengeluaran / nama barang'}
-            value={keterangan}
-            onChange={(e) => setKeterangan(e.target.value)}
-            className={inputCls}
-            required
-          />
-        </div>
-
-        {isCash ? (
-          isTopUp ? (
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label htmlFor="ex-penerima" className={labelCls}>
-                  Sumber / Disetor Oleh
-                </label>
-                <input id="ex-penerima" type="text" value={penerima} onChange={(e) => setPenerima(e.target.value)} className={inputCls} />
-              </div>
-              <div>
-                <label htmlFor="ex-catatan" className={labelCls}>Catatan Tambahan</label>
-                <input id="ex-catatan" type="text" value={catatan} onChange={(e) => setCatatan(e.target.value)} className={inputCls} />
-              </div>
-            </div>
-          ) : (
-            <div>
-              <label htmlFor="ex-catatan" className={labelCls}>Catatan Tambahan</label>
-              <input id="ex-catatan" type="text" value={catatan} onChange={(e) => setCatatan(e.target.value)} className={inputCls} />
-            </div>
-          )
-        ) : (
-          <>
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label htmlFor="ex-banyaknya" className={labelCls}>Banyaknya</label>
-                <input
-                  id="ex-banyaknya"
-                  type="text"
-                  placeholder="Contoh: 2 pcs / 1 dus"
-                  value={banyaknya}
-                  onChange={(e) => {
-                    const nextVal = e.target.value;
-                    setBanyaknya(nextVal);
-                    const q = parseQty(nextVal);
-                    if (q > 0 && hargaSatuanNum > 0 && (!nominal || Number(nominal) === autoTotalPreview)) {
-                      setNominal(String(Math.round(q * hargaSatuanNum)));
-                    }
-                  }}
-                  className={inputCls}
-                />
-              </div>
-              <div>
-                <label htmlFor="ex-harga-satuan" className={labelCls}>Harga Satuan (Rp)</label>
-                <input
-                  id="ex-harga-satuan"
-                  type="number"
-                  min="0"
-                  placeholder="Contoh: 25000"
-                  value={hargaSatuan}
-                  onChange={(e) => {
-                    const nextVal = e.target.value;
-                    setHargaSatuan(nextVal);
-                    const hs = Math.max(0, Math.round(Number(nextVal) || 0));
-                    if (qtyPreview > 0 && hs > 0 && (!nominal || Number(nominal) === autoTotalPreview)) {
-                      setNominal(String(Math.round(qtyPreview * hs)));
-                    }
-                  }}
-                  className={`${inputCls} font-num`}
-                />
-              </div>
-            </div>
-            <div>
-              <label htmlFor="ex-catatan" className={labelCls}>Catatan Tambahan</label>
-              <input id="ex-catatan" type="text" value={catatan} onChange={(e) => setCatatan(e.target.value)} className={inputCls} />
-            </div>
-          </>
-        )}
         <div className="flex justify-end gap-2 border-t border-[#EFE8DA] pt-3">
-          <button type="button" onClick={onClose} className="h-9 rounded-lg border border-[#DED6C5] px-4 text-[12.5px] font-semibold text-[#3C3325]">
+          <button
+            type="button"
+            onClick={onClose}
+            className="h-9 rounded-lg border border-[#DED6C5] px-4 text-[12.5px] font-semibold text-[#3C3325] hover:bg-[#F5F1E8]"
+          >
             Batal
           </button>
           <MagneticButton
@@ -1743,7 +2044,15 @@ function ExpenseFormModal({
               isTopUp ? 'bg-[#16794B] hover:bg-[#12633D]' : 'bg-[#B88719] hover:bg-[#9F710F]'
             }`}
           >
-            {isTopUp ? 'Simpan Saldo' : 'Simpan Pengeluaran'}
+            {isEdit
+              ? 'Simpan Perubahan'
+              : items.length > 1
+              ? isTopUp
+                ? `Simpan ${items.length} Item Saldo`
+                : `Simpan ${items.length} Item Pengeluaran`
+              : isTopUp
+              ? 'Simpan Saldo'
+              : 'Simpan Pengeluaran'}
           </MagneticButton>
         </div>
       </form>
@@ -2292,6 +2601,7 @@ export function TransactionModals({
   onSaveStockBuy,
   onSellStock,
   onSaveExpense,
+  onSaveExpensesBatch,
 }: TransactionModalsProps) {
   if (modal.type === 'none') return null;
 
@@ -2413,8 +2723,10 @@ export function TransactionModals({
         target="CASH"
         initialTipe={initialTipe}
         existing={existing}
+        allEntries={state.pengeluaranCash}
         nextNo={nextNo}
         onSave={onSaveExpense}
+        onSaveBatch={onSaveExpensesBatch}
         onClose={onClose}
       />
     );
@@ -2425,7 +2737,17 @@ export function TransactionModals({
       ? state.pengeluaranBekasi.find((e) => e.id === modal.itemId)
       : undefined;
     const nextNo = state.pengeluaranBekasi.reduce((m, e) => Math.max(m, e.no), 0) + 1;
-    return <ExpenseFormModal target="BEKASI" existing={existing} nextNo={nextNo} onSave={onSaveExpense} onClose={onClose} />;
+    return (
+      <ExpenseFormModal
+        target="BEKASI"
+        existing={existing}
+        allEntries={state.pengeluaranBekasi}
+        nextNo={nextNo}
+        onSave={onSaveExpense}
+        onSaveBatch={onSaveExpensesBatch}
+        onClose={onClose}
+      />
+    );
   }
 
   return null;
