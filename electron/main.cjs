@@ -52,19 +52,33 @@ function isOAuthPopupUrl(rawUrl) {
     if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
     const host = parsed.hostname.toLowerCase();
     return (
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
       host === 'accounts.google.com' ||
-      host === 'apis.google.com' ||
-      host === 'oauth2.googleapis.com' ||
-      host === 'ssl.gstatic.com' ||
+      host === 'accounts.youtube.com' ||
+      host === 'consent.google.com' ||
+      host === 'myaccount.google.com' ||
+      host === 'gds.google.com' ||
+      host === 'ogs.google.com' ||
+      host.endsWith('.google.com') ||
+      host.endsWith('.googleapis.com') ||
+      host.endsWith('.gstatic.com') ||
       host.endsWith('.firebaseapp.com') ||
       host.endsWith('.web.app') ||
-      host.endsWith('.googleusercontent.com') ||
-      host === 'localhost' ||
-      host === '127.0.0.1'
+      host.endsWith('.googleusercontent.com')
     );
   } catch {
     return false;
   }
+}
+
+function sanitizeClientHintsValue(rawValue) {
+  if (!rawValue) return rawValue;
+  const parts = String(rawValue)
+    .split(',')
+    .map((p) => p.trim())
+    .filter((p) => p && !/electron|semurni/i.test(p));
+  return parts.length > 0 ? parts.join(', ') : '';
 }
 
 function startLocalStaticServer() {
@@ -121,6 +135,8 @@ function startLocalStaticServer() {
         res.writeHead(200, {
           'Content-Type': contentType,
           'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=3600',
+          // Keep window.opener intact so Firebase Auth popup can postMessage tokens back
+          'Cross-Origin-Opener-Policy': 'same-origin-allow-popups',
         });
         fs.createReadStream(filePath).pipe(res);
       } catch (err) {
@@ -177,8 +193,40 @@ async function createWindow() {
   const iconPath = resolveIconPath();
   const cleanUA = getCleanChromeUserAgent(session.defaultSession.getUserAgent());
   if (cleanUA) {
+    app.userAgentFallback = cleanUA;
     session.defaultSession.setUserAgent(cleanUA);
   }
+
+  // Strip Electron identifiers from outgoing HTTP headers so Google OAuth does not block login
+  session.defaultSession.webRequest.onBeforeSendHeaders(
+    {
+      urls: [
+        'https://*.google.com/*',
+        'https://*.googleapis.com/*',
+        'https://*.gstatic.com/*',
+        'https://accounts.youtube.com/*',
+        'https://*.firebaseapp.com/*',
+        'https://*.web.app/*',
+      ],
+    },
+    (details, callback) => {
+      const requestHeaders = { ...details.requestHeaders };
+      for (const key of Object.keys(requestHeaders)) {
+        const lower = key.toLowerCase();
+        if (lower === 'user-agent' && cleanUA) {
+          requestHeaders[key] = cleanUA;
+        } else if (lower === 'sec-ch-ua' || lower === 'sec-ch-ua-full-version-list') {
+          const cleaned = sanitizeClientHintsValue(requestHeaders[key]);
+          if (cleaned) {
+            requestHeaders[key] = cleaned;
+          } else {
+            delete requestHeaders[key];
+          }
+        }
+      }
+      callback({ requestHeaders });
+    }
+  );
 
   mainWindow = new BrowserWindow({
     width: 1280,

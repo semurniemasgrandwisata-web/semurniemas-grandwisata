@@ -445,6 +445,7 @@ export default function App() {
       const message =
         err instanceof Error ? err.message : 'Gagal masuk dengan akun Google.';
       setAuthNotice(message);
+      showToast(message);
     } finally {
       setIsSigningIn(false);
     }
