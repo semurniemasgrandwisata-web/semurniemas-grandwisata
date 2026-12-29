@@ -33,15 +33,20 @@ jobs:
           node-version: '22'
 
       - name: Pasang Dependensi
-        run: npm install --legacy-peer-deps --no-audit --no-fund
+        run: |
+          rm -f package-lock.json bun.lock
+          npm install --legacy-peer-deps --no-audit --no-fund
+
+      - name: Verifikasi TypeScript
+        run: node ./node_modules/typescript/bin/tsc --noEmit
 
       - name: Konfigurasi GitHub Pages
         uses: actions/configure-pages@v5
 
-      - name: Build Production Web & PWA
+      - name: Kompilasi Web App & PWA (Vite Production Build)
         run: |
-          npx tsc --noEmit
-          npx vite build
+          node ./node_modules/vite/bin/vite.js build
+          test -f dist/index.html
           touch dist/.nojekyll
 
       - name: Upload Artifact GitHub Pages

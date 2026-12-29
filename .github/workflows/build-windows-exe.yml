@@ -55,13 +55,6 @@ jobs:
             exit $LASTEXITCODE
           }
 
-          Write-Host "=== MEMASANG DESKTOP TOOLS (ELECTRON & ELECTRON-BUILDER) ==="
-          npm install --no-save --legacy-peer-deps --no-audit --no-fund electron@^33.2.0 electron-builder@^25.1.8
-          if ($LASTEXITCODE -ne 0) {
-            Write-Error "npm install electron / electron-builder gagal (exit code $LASTEXITCODE)."
-            exit $LASTEXITCODE
-          }
-
           # Hapus modul C++ node-canvas (bawaan opsional server) agar node-gyp tidak terpancing
           Remove-Item -Path "node_modules/canvas" -Recurse -Force -ErrorAction SilentlyContinue
 
@@ -83,7 +76,11 @@ jobs:
         shell: pwsh
         run: |
           Write-Host "=== MEMULAI KOMPILASI VITE PRODUCTION BUILD ==="
-          npx vite build
+          if (Test-Path "node_modules/vite/bin/vite.js") {
+            node ./node_modules/vite/bin/vite.js build
+          } else {
+            npx vite build
+          }
           if ($LASTEXITCODE -ne 0) {
             Write-Error "Vite build gagal (exit code $LASTEXITCODE)."
             exit $LASTEXITCODE
@@ -93,6 +90,17 @@ jobs:
             exit 1
           }
           Write-Host "Kompilasi Vite berhasil! Berkas dist/index.html terverifikasi."
+
+      - name: Pasang Desktop Tools (Electron & Electron-Builder)
+        shell: pwsh
+        run: |
+          Write-Host "=== MEMASANG ELECTRON & ELECTRON-BUILDER ==="
+          npm install --no-save --legacy-peer-deps --no-audit --no-fund electron@^33.2.0 electron-builder@^25.1.8
+          if ($LASTEXITCODE -ne 0) {
+            Write-Error "npm install electron / electron-builder gagal (exit code $LASTEXITCODE)."
+            exit $LASTEXITCODE
+          }
+          Remove-Item -Path "node_modules/canvas" -Recurse -Force -ErrorAction SilentlyContinue
 
       - name: Deteksi Cerdas Kemampuan Portabilitas
         id: portability_check
