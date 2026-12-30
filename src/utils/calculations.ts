@@ -18,6 +18,163 @@ import {
   parseKadarPurityPercent,
 } from './formatters';
 
+export function getPurchaseAdminFee(
+  p: Pick<GoldPurchase, 'nominal' | 'pembayaranCash' | 'pembayaranTransferAdmin'>
+): number {
+  return Math.max(
+    0,
+    (Number(p.pembayaranCash) || 0) +
+      (Number(p.pembayaranTransferAdmin) || 0) -
+      (Number(p.nominal) || 0)
+  );
+}
+
+/**
+ * Matches purchases categorized as Logam Mulia ("LOGAM MULIA" or "LM").
+ */
+export function isLMPurchaseCategory(kategori?: string): boolean {
+  const kat = String(kategori || '').trim().toUpperCase();
+  return kat.includes('LOGAM MULIA') || kat === 'LM';
+}
+
+/**
+ * Compares two YYYY-MM-DD date strings chronologically ascending,
+ * pushing empty/missing dates to the bottom.
+ */
+export function compareISODateAsc(a: string, b: string): number {
+  const da = String(a || '').trim();
+  const db = String(b || '').trim();
+  if (!da && !db) return 0;
+  if (!da) return 1;
+  if (!db) return -1;
+  return da.localeCompare(db);
+}
+
+/**
+ * Sorts records chronologically ascending by date (tie-broken by existing `no` ascending),
+ * and re-assigns sequential `no: 1..N` for clean Google Sheets & ledger ordering.
+ */
+export function sortRowsByDateAsc<T extends { no: number }>(
+  items: T[],
+  getDate: (item: T) => string
+): T[] {
+  return [...items]
+    .sort((a, b) => compareISODateAsc(getDate(a), getDate(b)) || a.no - b.no)
+    .map((item, idx) => ({ ...item, no: idx + 1 }));
+}
+
+export type DateRangePreset = 'ALL' | 'TODAY' | '7D' | 'THIS_MONTH' | 'LAST_MONTH';
+export type PaymentFilterKey =
+  | 'ALL'
+  | 'CASH'
+  | 'TRANSFER'
+  | 'CAMPURAN'
+  | 'EWALLET'
+  | 'TAMBAH_SALDO';
+
+function formatLocalISO(d: Date): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+export function computeDateRangePreset(
+  preset: DateRangePreset,
+  todayISO: string = formatLocalISO(new Date())
+): { tanggalMulai: string; tanggalAkhir: string } {
+  if (preset === 'ALL') return { tanggalMulai: '', tanggalAkhir: '' };
+  const [y, m, d] = todayISO.split('-').map((n) => Number.parseInt(n, 10));
+  if (!y || !m || !d) return { tanggalMulai: '', tanggalAkhir: '' };
+
+  if (preset === 'TODAY') {
+    return { tanggalMulai: todayISO, tanggalAkhir: todayISO };
+  }
+  if (preset === '7D') {
+    const start = new Date(y, m - 1, d - 6);
+    return { tanggalMulai: formatLocalISO(start), tanggalAkhir: todayISO };
+  }
+  if (preset === 'THIS_MONTH') {
+    const start = new Date(y, m - 1, 1);
+    const end = new Date(y, m, 0);
+    return { tanggalMulai: formatLocalISO(start), tanggalAkhir: formatLocalISO(end) };
+  }
+  // LAST_MONTH
+  const start = new Date(y, m - 2, 1);
+  const end = new Date(y, m - 1, 0);
+  return { tanggalMulai: formatLocalISO(start), tanggalAkhir: formatLocalISO(end) };
+}
+
+export function getPurchasePaymentMethod(
+  p: Pick<GoldPurchase, 'pembayaranCash' | 'pembayaranTransferAdmin'>
+): 'CASH' | 'TRANSFER' | 'CAMPURAN' | 'OTHER' {
+  const hasCash = (Number(p.pembayaranCash) || 0) > 0;
+  const hasTransfer = (Number(p.pembayaranTransferAdmin) || 0) > 0;
+  if (hasCash && hasTransfer) return 'CAMPURAN';
+  if (hasCash) return 'CASH';
+  if (hasTransfer) return 'TRANSFER';
+  return 'OTHER';
+}
+
+export function getStockPaymentMethod(
+  item: Pick<StockItem, 'metodeBayarJual' | 'sourcePurchaseId'>,
+  purchaseById?: Map<string, GoldPurchase>
+): 'CASH' | 'TRANSFER' | 'EWALLET' | 'CAMPURAN' | 'OTHER' {
+  const raw = String(item.metodeBayarJual || '').trim().toUpperCase();
+  if (raw) {
+    const hasCash = /\b(CASH|TUNAI)\b/.test(raw);
+    const hasTransfer = /\b(TRANSFER|TRANFER|TF|BCA|MANDIRI|BRI|BNI|BSI|CIMB|PERMATA)\b/.test(raw);
+    const hasEwallet = /\b(QRIS|E-?WALLET|OVO|GOPAY|DANA|SHOPEE|LINKAJA)\b/.test(raw);
+    if ((hasCash && hasTransfer) || (hasCash && hasEwallet) || (hasTransfer && hasEwallet)) {
+      return 'CAMPURAN';
+    }
+    if (hasEwallet) return 'EWALLET';
+    if (hasCash) return 'CASH';
+    if (hasTransfer) return 'TRANSFER';
+  }
+  if (item.sourcePurchaseId && purchaseById) {
+    const linked = purchaseById.get(item.sourcePurchaseId);
+    if (linked) return getPurchasePaymentMethod(linked);
+  }
+  return 'OTHER';
+}
+
+export function getExpensePaymentMethod(
+  entry: Pick<ExpenseEntry, 'kategori' | 'tipe'>,
+  target: 'CASH' | 'BEKASI'
+): 'CASH' | 'TRANSFER' | 'TAMBAH_SALDO' {
+  if (target === 'CASH') {
+    return isCashTopUp(entry) ? 'TAMBAH_SALDO' : 'CASH';
+  }
+  return normalizeBekasiCategory(entry.kategori);
+}
+
+export function getCatatanPaymentMethod(
+  entry: Pick<CatatanMasak, 'kodeMasak' | 'keterangan' | 'pembeli'>,
+  batchMethodsByKode?: Map<string, Set<'CASH' | 'TRANSFER' | 'CAMPURAN'>>
+): 'CASH' | 'TRANSFER' | 'CAMPURAN' | 'OTHER' {
+  const text = `${entry.keterangan || ''} ${entry.pembeli || ''}`.toUpperCase();
+  const hasCashText = /\b(CASH|TUNAI)\b/.test(text);
+  const hasTransferText = /\b(TRANSFER|TRANFER|TF|BCA|MANDIRI|BRI|BNI|BSI)\b/.test(text);
+  if (hasCashText && hasTransferText) return 'CAMPURAN';
+  if (hasCashText) return 'CASH';
+  if (hasTransferText) return 'TRANSFER';
+
+  const kode = String(entry.kodeMasak || '').trim();
+  if (kode && batchMethodsByKode) {
+    const set = batchMethodsByKode.get(kode);
+    if (set && set.size > 0) {
+      const hasCash = set.has('CASH');
+      const hasTransfer = set.has('TRANSFER');
+      const hasCampuran = set.has('CAMPURAN');
+      if (hasCampuran || (hasCash && hasTransfer)) return 'CAMPURAN';
+      if (hasCash) return 'CASH';
+      if (hasTransfer) return 'TRANSFER';
+    }
+  }
+  return 'OTHER';
+}
+
 export interface AsumsiResult {
   items: AsumsiItemRow[];
   batches: AsumsiBatchSummary[];
@@ -28,11 +185,51 @@ export interface AsumsiResult {
     totalSelisihBatu: number;
     totalEstimasiGram24k: number;
     totalModalPembelian: number;
+    totalBiayaAdmin: number;
+    totalModalPlusAdmin: number;
     totalBiayaMasak: number;
+    totalModalPlusBiaya: number;
+    totalModalPlusBiayaPlusAdmin: number;
     totalEstimasiNilaiJual: number;
     totalEstimasiLaba: number;
+    totalEstimasiLabaSetelahAdmin: number;
     marginPersen: number;
   };
+  totalsTanpaTembakan: {
+    jumlahItem: number;
+    totalBeratKotor: number;
+    totalBeratBersih: number;
+    totalSelisihBatu: number;
+    totalEstimasiGram24k: number;
+    totalModalPembelian: number;
+    totalBiayaAdmin: number;
+    totalModalPlusAdmin: number;
+    totalBiayaMasak: number;
+    totalModalPlusBiaya: number;
+    totalModalPlusBiayaPlusAdmin: number;
+    totalEstimasiNilaiJual: number;
+    totalEstimasiLaba: number;
+    totalEstimasiLabaSetelahAdmin: number;
+    marginPersen: number;
+  };
+  totalsTembakan: {
+    jumlahItem: number;
+    totalBeratBersih: number;
+    totalEstimasiGram24k: number;
+    totalModalPembelian: number;
+    totalBiayaAdmin: number;
+    totalModalPlusAdmin: number;
+    totalBiayaMasak: number;
+    totalModalPlusBiaya: number;
+    totalModalPlusBiayaPlusAdmin: number;
+    totalEstimasiNilaiJual: number;
+    totalEstimasiLaba: number;
+    totalEstimasiLabaSetelahAdmin: number;
+  };
+}
+
+function isTembakanCategory(kategori?: string): boolean {
+  return String(kategori || '').toUpperCase().includes('TEMBAKAN');
 }
 
 export function computeAsumsiMasak(
@@ -44,20 +241,22 @@ export function computeAsumsiMasak(
   const safeSusut = Math.max(0, Math.min(50, Number(config.susutMasakPersen) || 0));
 
   // Exclude LOGAM MULIA (LM) completely so Asumsi Masak only simulates smelted/non-LM gold
-  const eligible = purchases.filter(
-    (p) => !String(p.kategori || '').toUpperCase().includes('LOGAM MULIA')
-  );
+  const eligible = purchases.filter((p) => !isLMPurchaseCategory(p.kategori));
 
   const items: AsumsiItemRow[] = eligible.map((p) => {
     const kadarPersen = parseKadarPurityPercent(p.kadar);
     const estimasiGram24kKotor = (p.beratBersih * kadarPersen) / 100;
     const susutFactor = 1 - safeSusut / 100;
     const estimasiGram24kSetelahSusut = estimasiGram24kKotor * susutFactor;
+    const biayaAdmin = getPurchaseAdminFee(p);
+    const modalPlusAdmin = p.nominal + biayaAdmin;
     const biayaMasak = p.beratBersih * safeBiaya;
+    const modalPlusBiaya = p.nominal + biayaMasak;
+    const modalPlusBiayaPlusAdmin = modalPlusBiaya + biayaAdmin;
     const estimasiNilaiJual = estimasiGram24kSetelahSusut * safeHarga;
-    const totalModal = p.nominal + biayaMasak;
-    const estimasiLaba = estimasiNilaiJual - totalModal;
-    const marginPersen = totalModal > 0 ? (estimasiLaba / totalModal) * 100 : 0;
+    const estimasiLaba = estimasiNilaiJual - modalPlusBiaya;
+    const estimasiLabaSetelahAdmin = estimasiNilaiJual - modalPlusBiayaPlusAdmin;
+    const marginPersen = modalPlusBiaya > 0 ? (estimasiLaba / modalPlusBiaya) * 100 : 0;
 
     return {
       purchaseId: p.id,
@@ -74,12 +273,18 @@ export function computeAsumsiMasak(
       estimasiGram24kKotor,
       estimasiGram24kSetelahSusut,
       modalPembelian: p.nominal,
+      biayaAdmin,
+      modalPlusAdmin,
       biayaMasak,
+      modalPlusBiaya,
+      modalPlusBiayaPlusAdmin,
       estimasiNilaiJual,
       estimasiLaba,
+      estimasiLabaSetelahAdmin,
       marginPersen,
     };
   });
+  items.sort((a, b) => compareISODateAsc(a.tanggal, b.tanggal) || a.no - b.no);
 
   const batchMap = new Map<string, AsumsiItemRow[]>();
   for (const item of items) {
@@ -92,15 +297,61 @@ export function computeAsumsiMasak(
   const batches: AsumsiBatchSummary[] = Array.from(batchMap.entries())
     .sort((a, b) => a[0].localeCompare(b[0], 'id', { numeric: true }))
     .map(([kodeMasak, rows]) => {
+      const rowsTanpaTembakan = rows.filter((r) => !isTembakanCategory(r.kategori));
       const totalBeratKotor = rows.reduce((s, r) => s + r.beratKotor, 0);
       const totalBeratBersih = rows.reduce((s, r) => s + r.beratBersih, 0);
+      const totalBeratBersihTanpaTembakan = rowsTanpaTembakan.reduce(
+        (s, r) => s + r.beratBersih,
+        0
+      );
       const totalSelisihBatu = rows.reduce((s, r) => s + r.selisihBatu, 0);
       const totalEstimasiGram24k = rows.reduce((s, r) => s + r.estimasiGram24kSetelahSusut, 0);
+      const totalEstimasiGram24kTanpaTembakan = rowsTanpaTembakan.reduce(
+        (s, r) => s + r.estimasiGram24kSetelahSusut,
+        0
+      );
       const totalModalPembelian = rows.reduce((s, r) => s + r.modalPembelian, 0);
+      const totalModalPembelianTanpaTembakan = rowsTanpaTembakan.reduce(
+        (s, r) => s + r.modalPembelian,
+        0
+      );
+      const totalBiayaAdmin = rows.reduce((s, r) => s + r.biayaAdmin, 0);
+      const totalBiayaAdminTanpaTembakan = rowsTanpaTembakan.reduce(
+        (s, r) => s + r.biayaAdmin,
+        0
+      );
       const totalBiayaMasak = rows.reduce((s, r) => s + r.biayaMasak, 0);
+      const totalBiayaMasakTanpaTembakan = rowsTanpaTembakan.reduce(
+        (s, r) => s + r.biayaMasak,
+        0
+      );
+      const totalModalPlusAdmin = totalModalPembelian + totalBiayaAdmin;
+      const totalModalPlusAdminTanpaTembakan =
+        totalModalPembelianTanpaTembakan + totalBiayaAdminTanpaTembakan;
+      const totalModalPlusBiaya = totalModalPembelian + totalBiayaMasak;
+      const totalModalPlusBiayaTanpaTembakan =
+        totalModalPembelianTanpaTembakan + totalBiayaMasakTanpaTembakan;
+      const totalModalPlusBiayaPlusAdmin = totalModalPlusBiaya + totalBiayaAdmin;
+      const totalModalPlusBiayaPlusAdminTanpaTembakan =
+        totalModalPlusBiayaTanpaTembakan + totalBiayaAdminTanpaTembakan;
       const totalEstimasiNilaiJual = rows.reduce((s, r) => s + r.estimasiNilaiJual, 0);
+      const totalEstimasiNilaiJualTanpaTembakan = rowsTanpaTembakan.reduce(
+        (s, r) => s + r.estimasiNilaiJual,
+        0
+      );
       const totalEstimasiLaba = rows.reduce((s, r) => s + r.estimasiLaba, 0);
-      const totalModal = totalModalPembelian + totalBiayaMasak;
+      const totalEstimasiLabaTanpaTembakan = rowsTanpaTembakan.reduce(
+        (s, r) => s + r.estimasiLaba,
+        0
+      );
+      const totalEstimasiLabaSetelahAdmin = rows.reduce(
+        (s, r) => s + r.estimasiLabaSetelahAdmin,
+        0
+      );
+      const totalEstimasiLabaSetelahAdminTanpaTembakan = rowsTanpaTembakan.reduce(
+        (s, r) => s + r.estimasiLabaSetelahAdmin,
+        0
+      );
       const weightedKadar =
         totalBeratBersih > 0
           ? rows.reduce((s, r) => s + r.kadarPersen * r.beratBersih, 0) / totalBeratBersih
@@ -109,23 +360,67 @@ export function computeAsumsiMasak(
       return {
         kodeMasak,
         jumlahItem: rows.length,
+        jumlahItemTanpaTembakan: rowsTanpaTembakan.length,
+        jumlahItemTembakan: rows.length - rowsTanpaTembakan.length,
         totalBeratKotor,
         totalBeratBersih,
+        totalBeratBersihTanpaTembakan,
         totalSelisihBatu,
         totalEstimasiGram24k,
+        totalEstimasiGram24kTanpaTembakan,
         totalModalPembelian,
+        totalModalPembelianTanpaTembakan,
+        totalBiayaAdmin,
+        totalBiayaAdminTanpaTembakan,
+        totalModalPlusAdmin,
+        totalModalPlusAdminTanpaTembakan,
         totalBiayaMasak,
+        totalBiayaMasakTanpaTembakan,
+        totalModalPlusBiaya,
+        totalModalPlusBiayaTanpaTembakan,
+        totalModalPlusBiayaPlusAdmin,
+        totalModalPlusBiayaPlusAdminTanpaTembakan,
         totalEstimasiNilaiJual,
+        totalEstimasiNilaiJualTanpaTembakan,
         totalEstimasiLaba,
-        marginPersen: totalModal > 0 ? (totalEstimasiLaba / totalModal) * 100 : 0,
+        totalEstimasiLabaTanpaTembakan,
+        totalEstimasiLabaSetelahAdmin,
+        totalEstimasiLabaSetelahAdminTanpaTembakan,
+        marginPersen:
+          totalModalPlusBiaya > 0 ? (totalEstimasiLaba / totalModalPlusBiaya) * 100 : 0,
         rataKadarPersen: weightedKadar,
       };
     });
 
+  const tanpaTembakanItems = items.filter((r) => !isTembakanCategory(r.kategori));
+  const tembakanItems = items.filter((r) => isTembakanCategory(r.kategori));
+
   const totalModalPembelian = items.reduce((s, r) => s + r.modalPembelian, 0);
+  const totalBiayaAdmin = items.reduce((s, r) => s + r.biayaAdmin, 0);
   const totalBiayaMasak = items.reduce((s, r) => s + r.biayaMasak, 0);
+  const totalModalPlusBiaya = totalModalPembelian + totalBiayaMasak;
+  const totalModalPlusBiayaPlusAdmin = totalModalPlusBiaya + totalBiayaAdmin;
   const totalEstimasiLaba = items.reduce((s, r) => s + r.estimasiLaba, 0);
-  const totalModal = totalModalPembelian + totalBiayaMasak;
+  const totalEstimasiLabaSetelahAdmin = items.reduce(
+    (s, r) => s + r.estimasiLabaSetelahAdmin,
+    0
+  );
+
+  const ttModalPembelian = tanpaTembakanItems.reduce((s, r) => s + r.modalPembelian, 0);
+  const ttBiayaAdmin = tanpaTembakanItems.reduce((s, r) => s + r.biayaAdmin, 0);
+  const ttBiayaMasak = tanpaTembakanItems.reduce((s, r) => s + r.biayaMasak, 0);
+  const ttModalPlusBiaya = ttModalPembelian + ttBiayaMasak;
+  const ttModalPlusBiayaPlusAdmin = ttModalPlusBiaya + ttBiayaAdmin;
+  const ttEstimasiLaba = tanpaTembakanItems.reduce((s, r) => s + r.estimasiLaba, 0);
+  const ttEstimasiLabaSetelahAdmin = tanpaTembakanItems.reduce(
+    (s, r) => s + r.estimasiLabaSetelahAdmin,
+    0
+  );
+
+  const tbModalPembelian = tembakanItems.reduce((s, r) => s + r.modalPembelian, 0);
+  const tbBiayaAdmin = tembakanItems.reduce((s, r) => s + r.biayaAdmin, 0);
+  const tbBiayaMasak = tembakanItems.reduce((s, r) => s + r.biayaMasak, 0);
+  const tbModalPlusBiaya = tbModalPembelian + tbBiayaMasak;
 
   return {
     items,
@@ -137,10 +432,53 @@ export function computeAsumsiMasak(
       totalSelisihBatu: items.reduce((s, r) => s + r.selisihBatu, 0),
       totalEstimasiGram24k: items.reduce((s, r) => s + r.estimasiGram24kSetelahSusut, 0),
       totalModalPembelian,
+      totalBiayaAdmin,
+      totalModalPlusAdmin: totalModalPembelian + totalBiayaAdmin,
       totalBiayaMasak,
+      totalModalPlusBiaya,
+      totalModalPlusBiayaPlusAdmin,
       totalEstimasiNilaiJual: items.reduce((s, r) => s + r.estimasiNilaiJual, 0),
       totalEstimasiLaba,
-      marginPersen: totalModal > 0 ? (totalEstimasiLaba / totalModal) * 100 : 0,
+      totalEstimasiLabaSetelahAdmin,
+      marginPersen:
+        totalModalPlusBiaya > 0 ? (totalEstimasiLaba / totalModalPlusBiaya) * 100 : 0,
+    },
+    totalsTanpaTembakan: {
+      jumlahItem: tanpaTembakanItems.length,
+      totalBeratKotor: tanpaTembakanItems.reduce((s, r) => s + r.beratKotor, 0),
+      totalBeratBersih: tanpaTembakanItems.reduce((s, r) => s + r.beratBersih, 0),
+      totalSelisihBatu: tanpaTembakanItems.reduce((s, r) => s + r.selisihBatu, 0),
+      totalEstimasiGram24k: tanpaTembakanItems.reduce(
+        (s, r) => s + r.estimasiGram24kSetelahSusut,
+        0
+      ),
+      totalModalPembelian: ttModalPembelian,
+      totalBiayaAdmin: ttBiayaAdmin,
+      totalModalPlusAdmin: ttModalPembelian + ttBiayaAdmin,
+      totalBiayaMasak: ttBiayaMasak,
+      totalModalPlusBiaya: ttModalPlusBiaya,
+      totalModalPlusBiayaPlusAdmin: ttModalPlusBiayaPlusAdmin,
+      totalEstimasiNilaiJual: tanpaTembakanItems.reduce((s, r) => s + r.estimasiNilaiJual, 0),
+      totalEstimasiLaba: ttEstimasiLaba,
+      totalEstimasiLabaSetelahAdmin: ttEstimasiLabaSetelahAdmin,
+      marginPersen: ttModalPlusBiaya > 0 ? (ttEstimasiLaba / ttModalPlusBiaya) * 100 : 0,
+    },
+    totalsTembakan: {
+      jumlahItem: tembakanItems.length,
+      totalBeratBersih: tembakanItems.reduce((s, r) => s + r.beratBersih, 0),
+      totalEstimasiGram24k: tembakanItems.reduce((s, r) => s + r.estimasiGram24kSetelahSusut, 0),
+      totalModalPembelian: tbModalPembelian,
+      totalBiayaAdmin: tbBiayaAdmin,
+      totalModalPlusAdmin: tbModalPembelian + tbBiayaAdmin,
+      totalBiayaMasak: tbBiayaMasak,
+      totalModalPlusBiaya: tbModalPlusBiaya,
+      totalModalPlusBiayaPlusAdmin: tbModalPlusBiaya + tbBiayaAdmin,
+      totalEstimasiNilaiJual: tembakanItems.reduce((s, r) => s + r.estimasiNilaiJual, 0),
+      totalEstimasiLaba: tembakanItems.reduce((s, r) => s + r.estimasiLaba, 0),
+      totalEstimasiLabaSetelahAdmin: tembakanItems.reduce(
+        (s, r) => s + r.estimasiLabaSetelahAdmin,
+        0
+      ),
     },
   };
 }
@@ -211,7 +549,22 @@ export interface DashboardMetrics {
   totalBeratBersih: number;
   totalSelisihBatu: number;
   rataHargaPerGramBersih: number;
+  weightBreakdown: {
+    perhiasanKotor: number;
+    perhiasanBersih: number;
+    perhiasanPotBatu: number;
+    perhiasanCount: number;
+    tembakanKotor: number;
+    tembakanBersih: number;
+    tembakanCount: number;
+    totalBersihNonLM: number;
+    lmKotor: number;
+    lmBersih: number;
+    lmCount: number;
+  };
   asumsi: AsumsiResult['totals'];
+  asumsiTanpaTembakan: AsumsiResult['totalsTanpaTembakan'];
+  asumsiTembakan: AsumsiResult['totalsTembakan'];
   catatanMasakCount: number;
   totalCatatanHasil24k: number;
   totalCatatanPenjualan: number;
@@ -263,6 +616,47 @@ export function computeDashboardMetrics(state: LedgerState): DashboardMetrics {
   const totalBeratKotor = purchases.reduce((s, p) => s + p.beratKotor, 0);
   const totalBeratBersih = purchases.reduce((s, p) => s + p.beratBersih, 0);
   const totalSelisihBatu = purchases.reduce((s, p) => s + p.selisihBatu, 0);
+
+  let perhiasanKotor = 0;
+  let perhiasanBersih = 0;
+  let perhiasanPotBatu = 0;
+  let perhiasanCount = 0;
+  let tembakanKotor = 0;
+  let tembakanBersih = 0;
+  let tembakanCount = 0;
+  let lmKotor = 0;
+  let lmBersih = 0;
+  let lmCount = 0;
+  for (const p of purchases) {
+    const kat = String(p.kategori || '').trim().toUpperCase();
+    if (isLMPurchaseCategory(kat)) {
+      lmKotor += p.beratKotor;
+      lmBersih += p.beratBersih;
+      lmCount += 1;
+    } else if (kat.includes('TEMBAKAN')) {
+      tembakanKotor += p.beratKotor;
+      tembakanBersih += p.beratBersih;
+      tembakanCount += 1;
+    } else {
+      perhiasanKotor += p.beratKotor;
+      perhiasanBersih += p.beratBersih;
+      perhiasanPotBatu += p.selisihBatu;
+      perhiasanCount += 1;
+    }
+  }
+  const weightBreakdown = {
+    perhiasanKotor,
+    perhiasanBersih,
+    perhiasanPotBatu,
+    perhiasanCount,
+    tembakanKotor,
+    tembakanBersih,
+    tembakanCount,
+    totalBersihNonLM: perhiasanBersih + tembakanBersih,
+    lmKotor,
+    lmBersih,
+    lmCount,
+  };
 
   const asumsiRes = computeAsumsiMasak(purchases, asumsiConfig);
   const lmSummary = computeStockSummary(stockLM);
@@ -355,7 +749,10 @@ export function computeDashboardMetrics(state: LedgerState): DashboardMetrics {
     totalBeratBersih,
     totalSelisihBatu,
     rataHargaPerGramBersih: totalBeratBersih > 0 ? totalNominalBeli / totalBeratBersih : 0,
+    weightBreakdown,
     asumsi: asumsiRes.totals,
+    asumsiTanpaTembakan: asumsiRes.totalsTanpaTembakan,
+    asumsiTembakan: asumsiRes.totalsTembakan,
     catatanMasakCount: catatanMasak.length,
     totalCatatanHasil24k,
     totalCatatanPenjualan,
@@ -473,6 +870,237 @@ export function buildLMStockEntryFromPurchase(
     supplier: purchase.namaRekening && purchase.namaRekening !== '-' ? purchase.namaRekening : 'Tunai',
     status: 'TERSEDIA',
     sourcePurchaseId: purchase.id,
+  };
+}
+
+export interface SyncLMStockResult {
+  stockLM: StockItem[];
+  added: StockItem[];
+  updated: StockItem[];
+  removedIds: string[];
+}
+
+/**
+ * Automatically synchronizes LOGAM MULIA purchases from Sheet 1 (Rekapan Pembelian)
+ * into Sheet 4 (Stock LM) without duplicating imported rows or touching TERJUAL history.
+ */
+export function syncLMPurchasesToStockLM(
+  purchases: GoldPurchase[],
+  stockLM: StockItem[],
+  options?: { pruneRemovedLinks?: boolean }
+): SyncLMStockResult {
+  const pruneRemovedLinks = Boolean(options?.pruneRemovedLinks);
+  const purchaseById = new Map<string, GoldPurchase>();
+  for (const p of purchases) purchaseById.set(p.id, p);
+
+  const normKode = (s: string) => String(s || '').trim().toUpperCase().replace(/\s+/g, '');
+  const added: StockItem[] = [];
+  const updated: StockItem[] = [];
+  const removedIds: string[] = [];
+  const linkedPurchaseIds = new Set<string>();
+  const usedUnlinkedStockIds = new Set<string>();
+
+  // Pass 1: reconcile existing Stock LM items that already have sourcePurchaseId
+  const nextStock: StockItem[] = [];
+  for (const item of stockLM) {
+    if (!item.sourcePurchaseId) {
+      nextStock.push(item);
+      continue;
+    }
+    const p = purchaseById.get(item.sourcePurchaseId);
+    if (!p || !isLMPurchaseCategory(p.kategori)) {
+      if (pruneRemovedLinks && item.status === 'TERSEDIA') {
+        removedIds.push(item.id);
+        continue;
+      }
+      nextStock.push(item);
+      continue;
+    }
+
+    linkedPurchaseIds.add(p.id);
+    if (item.status === 'TERSEDIA') {
+      const fresh = buildLMStockEntryFromPurchase(p, item.no);
+      const oldAutoBeliPerGram =
+        item.beratGram > 0 ? Math.round(item.nominalBeli / item.beratGram) : item.nominalBeli;
+      const keepCustomBeliPerGram =
+        item.hargaBeliPerGram > 0 && item.hargaBeliPerGram !== oldAutoBeliPerGram;
+      const nextHargaBeliPerGram = keepCustomBeliPerGram
+        ? item.hargaBeliPerGram
+        : fresh.hargaBeliPerGram;
+      const changed =
+        item.tanggalBeli !== fresh.tanggalBeli ||
+        item.kode !== fresh.kode ||
+        Math.abs(item.beratGram - fresh.beratGram) > 0.0001 ||
+        item.nominalBeli !== fresh.nominalBeli ||
+        item.hargaBeliPerGram !== nextHargaBeliPerGram;
+      if (changed) {
+        const mergedItem: StockItem = {
+          ...item,
+          tanggalBeli: fresh.tanggalBeli,
+          kode: fresh.kode,
+          beratGram: fresh.beratGram,
+          nominalBeli: fresh.nominalBeli,
+          hargaBeliPerGram: nextHargaBeliPerGram,
+        };
+        updated.push(mergedItem);
+        nextStock.push(mergedItem);
+        continue;
+      }
+    }
+    nextStock.push(item);
+  }
+
+  // Pass 2 & 3: match unlinked rows to avoid duplicates, then auto-add missing LM purchases
+  let nextNo = nextStock.reduce((m, s) => Math.max(m, s.no), 0);
+  for (const p of purchases) {
+    if (!isLMPurchaseCategory(p.kategori)) continue;
+    if (linkedPurchaseIds.has(p.id)) continue;
+
+    const pKode = normKode(p.kode);
+    const matchingUnlinked = nextStock.find(
+      (s) =>
+        !s.sourcePurchaseId &&
+        !usedUnlinkedStockIds.has(s.id) &&
+        s.tanggalBeli === p.tanggal &&
+        ((normKode(s.kode) === pKode &&
+          Math.abs(s.beratGram - p.beratBersih) < 0.01 &&
+          Math.abs(s.nominalBeli - p.nominal) <= 1000) ||
+          (Math.abs(s.beratGram - p.beratBersih) < 0.01 &&
+            Math.abs(s.nominalBeli - p.nominal) <= 100))
+    );
+    if (matchingUnlinked) {
+      usedUnlinkedStockIds.add(matchingUnlinked.id);
+      continue;
+    }
+
+    nextNo += 1;
+    const created = buildLMStockEntryFromPurchase(p, nextNo);
+    added.push(created);
+    nextStock.push(created);
+  }
+
+  return { stockLM: nextStock, added, updated, removedIds };
+}
+
+export type EditableStockField =
+  | 'nomorNotaJual'
+  | 'brand'
+  | 'hargaBeliPerGram'
+  | 'hargaJualPerGram'
+  | 'nominalJual'
+  | 'namaPembeli';
+
+/**
+ * Applies a single inline cell edit on a Stock LM / Silver King row without
+ * touching synced purchase fields (tanggalBeli, kode, beratGram, nominalBeli).
+ */
+export function applyInlineStockFieldUpdate(
+  item: StockItem,
+  field: EditableStockField,
+  rawValue: string,
+  todayISO: string = new Date().toISOString().slice(0, 10)
+): StockItem {
+  const berat = item.beratGram > 0 ? item.beratGram : 0;
+  const parsePosInt = (v: string) => {
+    const n = Math.round(parseIndonesianNumber(v));
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  };
+
+  if (field === 'nomorNotaJual') {
+    const trimmed = rawValue.trim();
+    return {
+      ...item,
+      nomorNotaJual: trimmed || undefined,
+    };
+  }
+
+  if (field === 'brand') {
+    const trimmed = rawValue.trim();
+    return {
+      ...item,
+      brand: trimmed || (item.kind === 'LM' ? 'Antam LM' : 'Silver King'),
+    };
+  }
+
+  if (field === 'hargaBeliPerGram') {
+    const nextBeliPerGram = parsePosInt(rawValue);
+    const fallbackAuto =
+      berat > 0 ? Math.round(item.nominalBeli / berat) : item.nominalBeli;
+    return {
+      ...item,
+      hargaBeliPerGram: nextBeliPerGram > 0 ? nextBeliPerGram : fallbackAuto,
+    };
+  }
+
+  if (field === 'hargaJualPerGram') {
+    const nextHJ = parsePosInt(rawValue);
+    if (nextHJ <= 0) {
+      const stillHasBuyer = Boolean(item.namaPembeli && item.namaPembeli.trim());
+      return {
+        ...item,
+        hargaJualPerGram: undefined,
+        nominalJual: undefined,
+        laba: undefined,
+        status: stillHasBuyer ? item.status : 'TERSEDIA',
+        tanggalJual: stillHasBuyer ? item.tanggalJual : undefined,
+      };
+    }
+    const nextNJ = berat > 0 ? Math.round(berat * nextHJ) : item.nominalJual || nextHJ;
+    return {
+      ...item,
+      status: 'TERJUAL',
+      tanggalJual: item.tanggalJual || todayISO,
+      hargaJualPerGram: nextHJ,
+      nominalJual: nextNJ,
+      laba: nextNJ - item.nominalBeli,
+    };
+  }
+
+  if (field === 'nominalJual') {
+    const nextNJ = parsePosInt(rawValue);
+    if (nextNJ <= 0) {
+      const stillHasBuyer = Boolean(item.namaPembeli && item.namaPembeli.trim());
+      return {
+        ...item,
+        hargaJualPerGram: undefined,
+        nominalJual: undefined,
+        laba: undefined,
+        status: stillHasBuyer ? item.status : 'TERSEDIA',
+        tanggalJual: stillHasBuyer ? item.tanggalJual : undefined,
+      };
+    }
+    const nextHJ = berat > 0 ? Math.round(nextNJ / berat) : item.hargaJualPerGram;
+    return {
+      ...item,
+      status: 'TERJUAL',
+      tanggalJual: item.tanggalJual || todayISO,
+      hargaJualPerGram: nextHJ,
+      nominalJual: nextNJ,
+      laba: nextNJ - item.nominalBeli,
+    };
+  }
+
+  // namaPembeli
+  const buyer = rawValue.trim();
+  if (!buyer) {
+    const stillHasSalePrice = Boolean(
+      (item.nominalJual && item.nominalJual > 0) ||
+        (item.hargaJualPerGram && item.hargaJualPerGram > 0)
+    );
+    return {
+      ...item,
+      namaPembeli: undefined,
+      status: stillHasSalePrice ? 'TERJUAL' : 'TERSEDIA',
+      tanggalJual: stillHasSalePrice ? item.tanggalJual : undefined,
+      laba: stillHasSalePrice && item.nominalJual ? item.nominalJual - item.nominalBeli : undefined,
+    };
+  }
+  return {
+    ...item,
+    status: 'TERJUAL',
+    tanggalJual: item.tanggalJual || todayISO,
+    namaPembeli: buyer,
+    laba: item.nominalJual !== undefined ? item.nominalJual - item.nominalBeli : item.laba,
   };
 }
 
@@ -1166,7 +1794,7 @@ export function parseExpenseSheetRows(
     });
   }
   const sortByNoAsc = (list: ExpenseEntry[]) =>
-    [...list].sort((a, b) => a.no - b.no || a.tanggal.localeCompare(b.tanggal));
+    sortRowsByDateAsc(list, (e) => e.tanggal);
 
   if (target === 'CASH') {
     const anyTarikWasTaggedKeluar = rows.slice(startRow).some((cols) => {
@@ -1339,15 +1967,9 @@ export interface MonthlyFinancialReport {
   totals: Omit<MonthlyFinancialRow, 'monthKey' | 'label'>;
 }
 
-const MONTH_NAMES_ID = [
-  'Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun',
-  'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des',
-];
-
 function monthLabelID(monthKey: string): string {
   const [y, m] = monthKey.split('-');
-  const idx = Number.parseInt(m || '1', 10) - 1;
-  return `${MONTH_NAMES_ID[idx] || m} ${y}`;
+  return `${(m || '').padStart(2, '0')}/${y || ''}`;
 }
 
 export function computeMonthlyFinancialReport(state: LedgerState): MonthlyFinancialReport {

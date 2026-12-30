@@ -143,20 +143,26 @@ export function ddmmyyyyToISO(raw: string): string {
  */
 export function formatDateID(isoDate: string | undefined): string {
   if (!isoDate) return '-';
-  const match = isoDate.match(/^(\d{4})-(\d{2})-(\d{2})/);
-  if (!match) return isoDate;
-  const [, y, m, d] = match;
-  return `${d}/${m}/${y}`;
+  const raw = String(isoDate).trim();
+  if (!raw) return '-';
+  const match = raw.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (match) {
+    const [, y, m, d] = match;
+    return `${d}/${m}/${y}`;
+  }
+  const normalized = ddmmyyyyToISO(raw);
+  if (normalized) {
+    const [y, m, d] = normalized.split('-');
+    return `${d}/${m}/${y}`;
+  }
+  return raw;
 }
 
+/**
+ * Formats YYYY-MM-DD into numeric DD/MM/YYYY (consistent across charts & tables).
+ */
 export function formatShortDateID(isoDate: string | undefined): string {
-  if (!isoDate) return '-';
-  const match = isoDate.match(/^(\d{4})-(\d{2})-(\d{2})/);
-  if (!match) return isoDate;
-  const [, , m, d] = match;
-  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
-  const monthIdx = Number.parseInt(m, 10) - 1;
-  return `${Number.parseInt(d, 10)} ${months[monthIdx] || m}`;
+  return formatDateID(isoDate);
 }
 
 export function formatTimestampID(isoString: string): string {

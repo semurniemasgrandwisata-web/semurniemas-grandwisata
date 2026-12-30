@@ -3,13 +3,13 @@ import {
   Banknote,
   BarChart3,
   Calculator,
+  Check,
   Coins,
-  FileCode2,
-  FileSearch,
   FileSpreadsheet,
   Flame,
   LayoutDashboard,
   MapPin,
+  Pencil,
   Plus,
   ReceiptText,
   RotateCcw,
@@ -18,6 +18,18 @@ import {
 } from 'lucide-react';
 import { ModalRequest, SheetId } from '../types/ledger';
 import { MagneticButton } from './MagneticButton';
+
+const STORE_LOCATION_KEY = 'semurni_store_location_v1';
+const DEFAULT_STORE_LOCATION = 'Rivertown BA 2 No. 35, Grand Wisata';
+
+function loadStoreLocation(): string {
+  try {
+    const saved = localStorage.getItem(STORE_LOCATION_KEY);
+    return saved && saved.trim() ? saved.trim() : DEFAULT_STORE_LOCATION;
+  } catch {
+    return DEFAULT_STORE_LOCATION;
+  }
+}
 
 interface SidebarProps {
   activeSheet: SheetId;
@@ -54,6 +66,32 @@ export function Sidebar({
     e.stopPropagation();
     onOpenModal(req);
     onCloseMobile();
+  };
+
+  const [location, setLocation] = useState<string>(loadStoreLocation);
+  const [editingLocation, setEditingLocation] = useState(false);
+  const [locationDraft, setLocationDraft] = useState(location);
+
+  const startEditLocation = () => {
+    setLocationDraft(location);
+    setEditingLocation(true);
+  };
+
+  const cancelEditLocation = () => {
+    setLocationDraft(location);
+    setEditingLocation(false);
+  };
+
+  const saveEditLocation = () => {
+    const next = locationDraft.trim() || DEFAULT_STORE_LOCATION;
+    setLocation(next);
+    setLocationDraft(next);
+    setEditingLocation(false);
+    try {
+      localStorage.setItem(STORE_LOCATION_KEY, next);
+    } catch {
+      // Ignore storage quota issues safely
+    }
   };
 
   const navRef = useRef<HTMLElement>(null);
@@ -108,17 +146,73 @@ export function Sidebar({
           mobileOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
       >
-        {/* Brand mark featuring storefront facade photo */}
-        <div className="flex flex-col gap-2.5 border-b border-[#E2C27A]/16 px-4 py-4">
+        {/* Brand mark */}
+        <div className="flex flex-col gap-2 border-b border-[#E2C27A]/16 px-4 py-4">
           <div className="flex items-start justify-between gap-2">
-            <div className="min-w-0">
+            <div className="min-w-0 flex-1">
               <p className="text-[14.5px] font-extrabold leading-tight tracking-[0.06em] text-[#FCF8EE]">
                 SEMURNI <span className="text-[#F2CF78]">EMAS</span>
               </p>
-              <p className="mt-1 flex items-center gap-1 text-[10.5px] text-[#BFB6A4]">
-                <MapPin className="h-3 w-3 shrink-0 text-[#D4A237]" />
-                <span className="truncate">Rivertown BA 2 No. 35, Grand Wisata</span>
-              </p>
+              {editingLocation ? (
+                <div className="mt-1.5 flex items-center gap-1">
+                  <MapPin className="h-3 w-3 shrink-0 text-[#D4A237]" />
+                  <input
+                    type="text"
+                    value={locationDraft}
+                    autoFocus
+                    aria-label="Edit lokasi toko"
+                    placeholder="Masukkan lokasi toko"
+                    onChange={(e) => setLocationDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        saveEditLocation();
+                      } else if (e.key === 'Escape') {
+                        cancelEditLocation();
+                      }
+                    }}
+                    className="h-6 min-w-0 flex-1 rounded border border-[#C99B34]/60 bg-[#1B160D] px-1.5 text-[11px] text-[#FCF8EE] placeholder:text-[#8E8168] focus:border-[#F2CF78] focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={saveEditLocation}
+                    aria-label="Simpan lokasi"
+                    title="Simpan lokasi"
+                    className="flex h-6 w-6 shrink-0 items-center justify-center rounded bg-[#16794B] text-white hover:bg-[#1C915A]"
+                  >
+                    <Check className="h-3 w-3" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={cancelEditLocation}
+                    aria-label="Batal edit lokasi"
+                    title="Batal"
+                    className="flex h-6 w-6 shrink-0 items-center justify-center rounded bg-white/10 text-[#BFB6A4] hover:bg-white/20 hover:text-white"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+              ) : (
+                <p className="group mt-1 flex items-center gap-1 text-[10.5px] text-[#BFB6A4]">
+                  <MapPin className="h-3 w-3 shrink-0 text-[#D4A237]" />
+                  <span
+                    onClick={startEditLocation}
+                    title="Klik untuk mengedit lokasi"
+                    className="cursor-pointer truncate transition-colors hover:text-[#F2CF78]"
+                  >
+                    {location}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={startEditLocation}
+                    aria-label="Edit lokasi"
+                    title="Edit lokasi"
+                    className="shrink-0 rounded p-0.5 text-[#A89A7B] opacity-70 transition hover:bg-white/10 hover:text-[#F2CF78] hover:opacity-100"
+                  >
+                    <Pencil className="h-2.5 w-2.5" />
+                  </button>
+                </p>
+              )}
             </div>
             <button
               type="button"
@@ -128,13 +222,6 @@ export function Sidebar({
             >
               <X className="h-4 w-4" />
             </button>
-          </div>
-          <div className="overflow-hidden rounded-xl border border-[#E2C27A]/26 bg-black/35 shadow-[0_8px_22px_-8px_rgba(0,0,0,0.72),inset_0_1px_0_rgba(255,255,255,0.1)]">
-            <img
-              src="./assets/aistudio/WhatsApp_Image_2026-12-28_at_12.26.48_4b2a4489.jpeg"
-              alt="Fasad Toko Semurni Emas Grand Wisata"
-              className="h-[88px] w-full object-cover object-center transition duration-500 hover:scale-[1.03]"
-            />
           </div>
         </div>
 
@@ -175,18 +262,6 @@ export function Sidebar({
             >
               <BarChart3 className="h-4 w-4 shrink-0 text-[#E6BC5A]" />
               <span>Laporan Laba Rugi</span>
-            </button>
-          </div>
-
-          {/* Riset Pasar & Analisis Dokumen */}
-          <div data-nav-id="riset" className={rowClass('riset')}>
-            <button
-              type="button"
-              onClick={() => go('riset')}
-              className="flex flex-1 items-center gap-2.5 text-left text-[12.5px] font-semibold"
-            >
-              <FileSearch className="h-4 w-4 shrink-0 text-[#E6BC5A]" />
-              <span>Riset &amp; Dokumen</span>
             </button>
           </div>
 
@@ -368,13 +443,6 @@ export function Sidebar({
           >
             <FileSpreadsheet className="h-3.5 w-3.5" />
             Sinkron Google Sheets
-          </MagneticButton>
-          <MagneticButton
-            onClick={(e) => triggerModal(e, { type: 'gas_export' })}
-            className="flex w-full items-center justify-center gap-2 rounded-lg border border-[#C99B34]/40 bg-[#241C10] px-3 py-2 text-[12px] font-semibold text-[#F4D078] hover:bg-[#2F2515]"
-          >
-            <FileCode2 className="h-3.5 w-3.5" />
-            Google Script &amp; HTML
           </MagneticButton>
           <button
             type="button"

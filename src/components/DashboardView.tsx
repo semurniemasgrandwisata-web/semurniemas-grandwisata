@@ -114,39 +114,66 @@ export function DashboardView({
     [state, activeRange]
   );
 
-  const m = computeDashboardMetrics(scopedState);
+  const m = useMemo(() => computeDashboardMetrics(scopedState), [scopedState]);
   const cashBalanceAll = useMemo(
     () => computeCashBalanceSummary(state.pengeluaranCash),
     [state.pengeluaranCash]
+  );
+  const scopedCashSummary = useMemo(
+    () => computeCashBalanceSummary(scopedState.pengeluaranCash),
+    [scopedState.pengeluaranCash]
   );
   const bekasiSum = useMemo(
     () => computeBekasiSummary(scopedState.pengeluaranBekasi),
     [scopedState.pengeluaranBekasi]
   );
+  const cashUsedPercent =
+    cashBalanceAll.totalTambahSaldo > 0
+      ? Math.min(100, Math.max(0, (cashBalanceAll.totalPengeluaran / cashBalanceAll.totalTambahSaldo) * 100))
+      : 0;
 
-  const recentPurchases = [...scopedState.purchases]
-    .sort((a, b) => b.tanggal.localeCompare(a.tanggal) || b.no - a.no)
-    .slice(0, 6);
+  const recentPurchases = useMemo(
+    () =>
+      [...scopedState.purchases]
+        .sort((a, b) => b.tanggal.localeCompare(a.tanggal) || b.no - a.no)
+        .slice(0, 6),
+    [scopedState.purchases]
+  );
 
   const totalPay = m.totalCashBeli + m.totalTransferAdminBeli;
   const cashShare = totalPay > 0 ? (m.totalCashBeli / totalPay) * 100 : 0;
   const tfShare = totalPay > 0 ? 100 - cashShare : 0;
 
-  const lmPurchases = scopedState.purchases.filter((p) =>
-    String(p.kategori || '').toUpperCase().includes('LOGAM MULIA')
+  const { lmPurchases, lmPurchaseNominal, lmPurchaseGram } = useMemo(() => {
+    const filtered = scopedState.purchases.filter((p) =>
+      String(p.kategori || '').toUpperCase().includes('LOGAM MULIA')
+    );
+    return {
+      lmPurchases: filtered,
+      lmPurchaseNominal: filtered.reduce((s, p) => s + p.nominal, 0),
+      lmPurchaseGram: filtered.reduce((s, p) => s + p.beratBersih, 0),
+    };
+  }, [scopedState.purchases]);
+
+  const chartDaily = useMemo(
+    () =>
+      m.dailyTrend.map((d) => ({
+        label: formatShortDateID(d.tanggal),
+        nominal: d.nominal,
+        berat: Number(d.beratBersih.toFixed(3)),
+        transaksi: d.transaksi,
+      })),
+    [m.dailyTrend]
   );
-  const lmPurchaseNominal = lmPurchases.reduce((s, p) => s + p.nominal, 0);
-  const lmPurchaseGram = lmPurchases.reduce((s, p) => s + p.beratBersih, 0);
 
-  const chartDaily = m.dailyTrend.map((d) => ({
-    label: formatShortDateID(d.tanggal),
-    nominal: d.nominal,
-    berat: Number(d.beratBersih.toFixed(3)),
-    transaksi: d.transaksi,
-  }));
-
-  const maxBankNominal = Math.max(1, ...m.bankBreakdown.map((b) => b.nominal));
-  const maxKadarNominal = Math.max(1, ...m.kadarBreakdown.map((k) => k.nominal));
+  const maxBankNominal = useMemo(
+    () => Math.max(1, ...m.bankBreakdown.map((b) => b.nominal)),
+    [m.bankBreakdown]
+  );
+  const maxKadarNominal = useMemo(
+    () => Math.max(1, ...m.kadarBreakdown.map((k) => k.nominal)),
+    [m.kadarBreakdown]
+  );
 
   return (
     <div className="space-y-5">
@@ -280,70 +307,160 @@ export function DashboardView({
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:col-span-6">
             {/* Berat Bersih Emas */}
             <div className="glass-card flex flex-col justify-between rounded-2xl p-5">
-              <div className="flex items-start justify-between gap-2">
-                <span className="text-[12px] font-semibold text-[#D6CEBC]">Berat Bersih Emas</span>
-                <Scale className="h-4 w-4 text-[#E5B84B]" />
-              </div>
-              <div className="mt-3">
-                <p className="font-num text-[26px] font-semibold leading-tight tracking-tight text-[#FCF8EE]">
+              <div>
+                <div className="flex items-start justify-between gap-2">
+                  <span className="text-[12px] font-semibold text-[#D6CEBC]">
+                    Berat Bersih Emas
+                  </span>
+                  <Scale className="h-4 w-4 shrink-0 text-[#E5B84B]" />
+                </div>
+                <p className="font-num mt-2 text-[25px] font-semibold leading-tight tracking-tight text-[#FCF8EE]">
                   {formatGram(m.totalBeratBersih)}
                 </p>
-                <p className="mt-1.5 text-[12px] text-[#BEB5A2]">
-                  Kotor{' '}
-                  <span className="font-num font-semibold text-[#F4EFE4]">
-                    {formatGram(m.totalBeratKotor)}
-                  </span>{' '}
-                  · Batu{' '}
-                  <span className="font-num font-semibold text-[#FCA5A5]">
-                    {formatGram(m.totalSelisihBatu)}
-                  </span>
-                </p>
+                <div className="mt-2.5 space-y-1 text-[11px] leading-snug">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[#BEB5A2]">
+                      Kotor Perhiasan ({m.weightBreakdown.perhiasanCount})
+                    </span>
+                    <span className="font-num font-medium text-[#F4EFE4]">
+                      {formatGram(m.weightBreakdown.perhiasanKotor)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[#BEB5A2]">Pot. Batu</span>
+                    <span className="font-num font-medium text-[#FCA5A5]">
+                      −{formatGram(m.weightBreakdown.perhiasanPotBatu)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[#BEB5A2]">Bersih Perhiasan</span>
+                    <span className="font-num font-semibold text-[#FCF8EE]">
+                      {formatGram(m.weightBreakdown.perhiasanBersih)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[#BEB5A2]">
+                      Tembakan ({m.weightBreakdown.tembakanCount})
+                    </span>
+                    <span className="font-num font-medium text-[#F4D078]">
+                      +{formatGram(m.weightBreakdown.tembakanBersih)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 border-t border-white/10 pt-1">
+                    <span className="font-medium text-[#EAE2D0]">Total Bersih + Temb.</span>
+                    <span className="font-num font-semibold text-[#F4D078]">
+                      {formatGram(m.weightBreakdown.totalBersihNonLM)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[#BEB5A2]">
+                      Logam Mulia ({m.weightBreakdown.lmCount})
+                    </span>
+                    <span className="font-num font-semibold text-[#6EE7B7]">
+                      {formatGram(m.weightBreakdown.lmBersih)}
+                    </span>
+                  </div>
+                </div>
               </div>
-              <p className="mt-4 border-t border-white/10 pt-2.5 text-[11.5px] text-[#B8AF9C]">
-                Est. 24K Non-LM:{' '}
+              <p className="mt-3 border-t border-white/10 pt-2 text-[11px] text-[#B8AF9C]">
+                Est. 24K:{' '}
                 <span className="font-num font-semibold text-[#F2CF78]">
                   {formatGram(m.asumsi.totalEstimasiGram24k)}
                 </span>
+                {m.asumsiTembakan.jumlahItem > 0 && (
+                  <span className="font-num text-[#BEB5A2]">
+                    {' '}
+                    · Tanpa Temb. {formatGram(m.asumsiTanpaTembakan.totalEstimasiGram24k)}
+                  </span>
+                )}
               </p>
             </div>
 
             {/* Proyeksi Asumsi Masak */}
             <div className="glass-card flex flex-col justify-between rounded-2xl p-5">
-              <div className="flex items-start justify-between gap-2">
-                <span className="text-[12px] font-semibold text-[#D6CEBC]">
-                  Proyeksi Asumsi Masak
-                </span>
-                <Calculator className="h-4 w-4 text-[#E5B84B]" />
-              </div>
-              <div className="mt-3">
-                <p
-                  className={`font-num text-[26px] font-semibold leading-tight tracking-tight ${
-                    m.asumsi.totalEstimasiLaba >= 0 ? 'text-[#5EE6A8]' : 'text-[#FCA5A5]'
-                  }`}
-                >
-                  {m.asumsi.totalEstimasiLaba >= 0 ? '+' : ''}
-                  {formatRupiah(m.asumsi.totalEstimasiLaba)}
-                </p>
-                <p className="mt-1.5 flex items-center gap-1 text-[12px] text-[#BEB5A2]">
-                  {m.asumsi.totalEstimasiLaba >= 0 ? (
-                    <TrendingUp className="h-3.5 w-3.5 text-[#5EE6A8]" />
-                  ) : (
-                    <TrendingDown className="h-3.5 w-3.5 text-[#FCA5A5]" />
-                  )}
-                  Margin{' '}
-                  <span className="font-num font-semibold text-[#F4EFE4]">
-                    {formatPercent(m.asumsi.marginPersen)}
-                  </span>{' '}
-                  · Biaya{' '}
-                  <span className="font-num font-medium text-[#F4EFE4]">
-                    {formatCompactRupiah(m.asumsi.totalBiayaMasak)}
+              <div>
+                <div className="flex items-start justify-between gap-2">
+                  <span className="text-[12px] font-semibold text-[#D6CEBC]">
+                    Proyeksi Asumsi Masak
                   </span>
-                </p>
+                  <Calculator className="h-4 w-4 shrink-0 text-[#E5B84B]" />
+                </div>
+                <div className="mt-2 flex flex-wrap items-baseline justify-between gap-x-2">
+                  <p
+                    className={`font-num text-[24px] font-semibold leading-tight tracking-tight ${
+                      m.asumsi.totalEstimasiLaba >= 0 ? 'text-[#5EE6A8]' : 'text-[#FCA5A5]'
+                    }`}
+                  >
+                    {m.asumsi.totalEstimasiLaba >= 0 ? '+' : ''}
+                    {formatRupiah(m.asumsi.totalEstimasiLaba)}
+                  </p>
+                  <span className="font-num inline-flex items-center gap-0.5 text-[11px] font-semibold text-[#F4EFE4]">
+                    {m.asumsi.totalEstimasiLaba >= 0 ? (
+                      <TrendingUp className="h-3 w-3 text-[#5EE6A8]" />
+                    ) : (
+                      <TrendingDown className="h-3 w-3 text-[#FCA5A5]" />
+                    )}
+                    {formatPercent(m.asumsi.marginPersen)}
+                  </span>
+                </div>
+                <div className="mt-2.5 space-y-1 text-[11px] leading-snug">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[#BEB5A2]">Modal Biasa</span>
+                    <span className="font-num font-medium text-[#F4EFE4]">
+                      {formatRupiah(m.asumsi.totalModalPembelian)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[#BEB5A2]">Biaya Masak</span>
+                    <span className="font-num font-medium text-[#F4EFE4]">
+                      {formatRupiah(m.asumsi.totalBiayaMasak)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[#BEB5A2]">Admin Bank (Non-LM)</span>
+                    <span className="font-num font-medium text-[#F4D078]">
+                      {formatRupiah(m.asumsi.totalBiayaAdmin)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 border-t border-white/10 pt-1">
+                    <span className="font-medium text-[#EAE2D0]">Modal + Biaya + Adm</span>
+                    <span className="font-num font-semibold text-[#FCF8EE]">
+                      {formatRupiah(m.asumsi.totalModalPlusBiayaPlusAdmin)}
+                    </span>
+                  </div>
+                  {m.asumsiTembakan.jumlahItem > 0 && (
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[#BEB5A2]">Tanpa Temb. (+Adm)</span>
+                      <span className="font-num font-medium text-[#F4D078]">
+                        {formatRupiah(m.asumsiTanpaTembakan.totalModalPlusBiayaPlusAdmin)}
+                      </span>
+                    </div>
+                  )}
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[#BEB5A2]">Est. Nilai Jual</span>
+                    <span className="font-num font-medium text-[#93C5FD]">
+                      {formatRupiah(m.asumsi.totalEstimasiNilaiJual)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[#BEB5A2]">Laba Stlh Admin</span>
+                    <span
+                      className={`font-num font-semibold ${
+                        m.asumsi.totalEstimasiLabaSetelahAdmin >= 0
+                          ? 'text-[#5EE6A8]'
+                          : 'text-[#FCA5A5]'
+                      }`}
+                    >
+                      {m.asumsi.totalEstimasiLabaSetelahAdmin >= 0 ? '+' : ''}
+                      {formatRupiah(m.asumsi.totalEstimasiLabaSetelahAdmin)}
+                    </span>
+                  </div>
+                </div>
               </div>
               <button
                 type="button"
                 onClick={() => onSelectSheet('asumsi')}
-                className="mt-4 inline-flex items-center gap-1 border-t border-white/10 pt-2.5 text-[11.5px] font-semibold text-[#F2CF78] hover:text-white"
+                className="mt-3 inline-flex items-center gap-1 border-t border-white/10 pt-2 text-[11px] font-semibold text-[#F2CF78] hover:text-white"
               >
                 Atur Asumsi (Non-LM) <ArrowRight className="h-3.5 w-3.5" />
               </button>
@@ -351,50 +468,120 @@ export function DashboardView({
 
             {/* Sisa Saldo Cash */}
             <div className="glass-card flex flex-col justify-between rounded-2xl p-5">
-              <div className="flex items-start justify-between gap-2">
-                <span className="text-[12px] font-semibold text-[#D6CEBC]">Sisa Saldo Cash</span>
-                <Banknote className="h-4 w-4 text-[#5EE6A8]" />
-              </div>
-              <div className="mt-3">
+              <div>
+                <div className="flex items-start justify-between gap-2">
+                  <span className="text-[12px] font-semibold text-[#D6CEBC]">Sisa Saldo Cash</span>
+                  <Banknote className="h-4 w-4 shrink-0 text-[#5EE6A8]" />
+                </div>
                 <p
-                  className={`font-num text-[26px] font-semibold leading-tight tracking-tight ${
+                  className={`font-num mt-2 text-[25px] font-semibold leading-tight tracking-tight ${
                     cashBalanceAll.sisaSaldo >= 0 ? 'text-[#5EE6A8]' : 'text-[#FCA5A5]'
                   }`}
                 >
                   {formatRupiah(cashBalanceAll.sisaSaldo)}
                 </p>
-                <p className="font-num mt-1.5 text-[12px] text-[#BEB5A2]">
-                  Saldo +{formatCompactRupiah(cashBalanceAll.totalTambahSaldo)} − Keluar{' '}
-                  {formatCompactRupiah(cashBalanceAll.totalPengeluaran)}
-                </p>
+                <div className="mt-2.5 space-y-1 text-[11px] leading-snug">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[#BEB5A2]">
+                      Masuk / Top Up ({cashBalanceAll.countTambahSaldo})
+                    </span>
+                    <span className="font-num font-semibold text-[#6EE7B7]">
+                      +{formatRupiah(cashBalanceAll.totalTambahSaldo)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[#BEB5A2]">
+                      Keluar Kas ({cashBalanceAll.countPengeluaran})
+                    </span>
+                    <span className="font-num font-semibold text-[#FCA5A5]">
+                      −{formatRupiah(cashBalanceAll.totalPengeluaran)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[#BEB5A2]">Terpakai</span>
+                    <span className="font-num font-medium text-[#F4EFE4]">
+                      {cashBalanceAll.totalTambahSaldo > 0
+                        ? formatPercent(cashUsedPercent, 1)
+                        : '-'}
+                    </span>
+                  </div>
+                  {cashBalanceAll.totalTambahSaldo > 0 && (
+                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10">
+                      <div
+                        className={`h-full rounded-full transition-all duration-500 ${
+                          cashUsedPercent >= 90
+                            ? 'bg-[#F87171]'
+                            : cashUsedPercent >= 70
+                              ? 'bg-[#F4D078]'
+                              : 'bg-[#34D399]'
+                        }`}
+                        style={{ width: `${cashUsedPercent}%` }}
+                      />
+                    </div>
+                  )}
+                  <div className="flex items-center justify-between gap-2 border-t border-white/10 pt-1">
+                    <span className="text-[#BEB5A2]">Cash Beli Emas (info)</span>
+                    <span className="font-num font-medium text-[#F4D078]">
+                      {formatRupiah(m.totalCashBeli)}
+                    </span>
+                  </div>
+                </div>
               </div>
               <button
                 type="button"
                 onClick={() => onSelectSheet('cash')}
-                className="mt-4 inline-flex items-center gap-1 border-t border-white/10 pt-2.5 text-[11.5px] font-semibold text-[#5EE6A8] hover:text-white"
+                className="mt-3 inline-flex items-center gap-1 border-t border-white/10 pt-2 text-[11px] font-semibold text-[#5EE6A8] hover:text-white"
               >
                 Buka 6. Pengeluaran Cash <ArrowRight className="h-3.5 w-3.5" />
               </button>
             </div>
 
-            {/* Pengeluaran & Realisasi */}
+            {/* Pengeluaran Operasional */}
             <div className="glass-card flex flex-col justify-between rounded-2xl p-5">
-              <div className="flex items-start justify-between gap-2">
-                <span className="text-[12px] font-semibold text-[#D6CEBC]">
-                  Pengeluaran Operasional
-                </span>
-                <Banknote className="h-4 w-4 text-[#F87171]" />
-              </div>
-              <div className="mt-3">
-                <p className="font-num text-[26px] font-semibold leading-tight tracking-tight text-[#FCF8EE]">
+              <div>
+                <div className="flex items-start justify-between gap-2">
+                  <span className="text-[12px] font-semibold text-[#D6CEBC]">
+                    Pengeluaran Operasional
+                  </span>
+                  <Banknote className="h-4 w-4 shrink-0 text-[#F87171]" />
+                </div>
+                <p className="font-num mt-2 text-[25px] font-semibold leading-tight tracking-tight text-[#FCF8EE]">
                   {formatRupiah(m.totalPengeluaranOperasional)}
                 </p>
-                <p className="font-num mt-1.5 text-[12px] text-[#BEB5A2]">
-                  Cash {formatCompactRupiah(m.totalPengeluaranCash)} · Bekasi{' '}
-                  {formatCompactRupiah(m.totalPengeluaranBekasi)}
-                </p>
+                <div className="mt-2.5 space-y-1 text-[11px] leading-snug">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[#BEB5A2]">
+                      6. Cash ({scopedCashSummary.countPengeluaran} trx)
+                    </span>
+                    <span className="font-num font-semibold text-[#FCF8EE]">
+                      {formatRupiah(m.totalPengeluaranCash)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[#BEB5A2]">
+                      7. Bekasi ({bekasiSum.countCash + bekasiSum.countTransfer} trx)
+                    </span>
+                    <span className="font-num font-semibold text-[#FCF8EE]">
+                      {formatRupiah(m.totalPengeluaranBekasi)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 pl-2 text-[10.5px] text-[#B8AF9C]">
+                    <span>• Transfer ({bekasiSum.countTransfer})</span>
+                    <span className="font-num">{formatRupiah(bekasiSum.totalTransfer)}</span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 pl-2 text-[10.5px] text-[#B8AF9C]">
+                    <span>• Cash ({bekasiSum.countCash})</span>
+                    <span className="font-num">{formatRupiah(bekasiSum.totalCash)}</span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 border-t border-white/10 pt-1">
+                    <span className="text-[#BEB5A2]">Admin Bank Beli (info)</span>
+                    <span className="font-num font-medium text-[#F4D078]">
+                      {formatRupiah(m.totalBiayaAdminBank)}
+                    </span>
+                  </div>
+                </div>
               </div>
-              <p className="mt-4 border-t border-white/10 pt-2.5 text-[11.5px] text-[#B8AF9C]">
+              <p className="mt-3 border-t border-white/10 pt-2 text-[11px] text-[#B8AF9C]">
                 Laba realisasi:{' '}
                 <span
                   className={`font-num font-semibold ${
@@ -455,7 +642,8 @@ export function DashboardView({
                     />
                     <XAxis
                       dataKey="label"
-                      tick={{ fontSize: 11, fill: '#BFB6A4' }}
+                      tick={{ fontSize: 10.5, fill: '#BFB6A4' }}
+                      minTickGap={16}
                       axisLine={{ stroke: 'rgba(255,255,255,0.14)' }}
                       tickLine={false}
                     />
@@ -512,7 +700,8 @@ export function DashboardView({
                     />
                     <XAxis
                       dataKey="label"
-                      tick={{ fontSize: 11, fill: '#BFB6A4' }}
+                      tick={{ fontSize: 10.5, fill: '#BFB6A4' }}
+                      minTickGap={16}
                       axisLine={{ stroke: 'rgba(255,255,255,0.14)' }}
                       tickLine={false}
                     />

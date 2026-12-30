@@ -1,8 +1,9 @@
-import { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
-  ChevronLeft,
-  ChevronRight,
   FileDown,
+  Maximize2,
+  Minimize2,
   Pencil,
   Plus,
   Receipt,
@@ -20,13 +21,23 @@ import {
   StockKind,
 } from '../types/ledger';
 import {
+  applyInlineStockFieldUpdate,
   computeAsumsiMasak,
   computeBekasiSummary,
   computeCashBalanceSummary,
   computeStockSummary,
+  EditableStockField,
   filterByDateAndQuery,
+  getCatatanPaymentMethod,
+  getExpensePaymentMethod,
+  getPurchaseAdminFee,
+  getPurchasePaymentMethod,
+  getStockPaymentMethod,
   isCashTopUp,
+  isLMPurchaseCategory,
   normalizeBekasiCategory,
+  PaymentFilterKey,
+  sortRowsByDateAsc,
 } from '../utils/calculations';
 import {
   buildCSVContent,
@@ -41,70 +52,117 @@ import { MagneticButton } from './MagneticButton';
 import { ScrollReveal } from './ScrollReveal';
 
 const EMPTY_FILTER: FilterCriteria = { tanggalMulai: '', tanggalAkhir: '', query: '' };
-const PAGE_SIZE = 15;
 
 function useSheetFilter() {
   const [draft, setDraftState] = useState<FilterCriteria>(EMPTY_FILTER);
   const [applied, setApplied] = useState<FilterCriteria>(EMPTY_FILTER);
-  const [page, setPage] = useState(1);
 
   const setDraft = (next: FilterCriteria) => {
     setDraftState(next);
     setApplied(next);
-    setPage(1);
   };
 
   const apply = () => {
     setApplied({ ...draft });
-    setPage(1);
   };
 
   const reset = () => {
     setDraftState(EMPTY_FILTER);
     setApplied(EMPTY_FILTER);
-    setPage(1);
   };
 
-  return { draft, setDraft, applied, apply, reset, page, setPage };
+  return { draft, setDraft, applied, apply, reset };
 }
 
-function PaginationBar({
-  page,
-  totalPages,
-  totalRows,
-  onPageChange,
+function RowCountBar({ totalRows }: { totalRows: number }) {
+  return (
+    <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[#EFE8DA] px-5 py-2.5 text-[11.5px] text-[#6B5F49]">
+      <span className="font-num font-semibold text-[#3C3325]">Total {totalRows} baris</span>
+      <span className="text-[11px] text-[#8A7C64]">
+        Gulir ke bawah untuk melihat semua data
+      </span>
+    </div>
+  );
+}
+
+function RincianExpandButton({
+  expanded,
+  onToggle,
 }: {
-  page: number;
-  totalPages: number;
-  totalRows: number;
-  onPageChange: (p: number) => void;
+  expanded: boolean;
+  onToggle: () => void;
 }) {
   return (
-    <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#EFE8DA] px-5 py-3.5 text-[12px] text-[#6B5F49]">
-      <span className="font-num">
-        Hal {page}/{Math.max(1, totalPages)} · Total {totalRows} baris
-      </span>
-      <div className="flex items-center gap-2">
-        <button
-          type="button"
-          disabled={page <= 1}
-          onClick={() => onPageChange(Math.max(1, page - 1))}
-          className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#DED6C5] bg-[#F5F1E8] px-3 text-[12px] font-semibold text-[#3C3325] transition hover:bg-[#EAE2D1] disabled:cursor-not-allowed disabled:opacity-45"
-        >
-          <ChevronLeft className="h-3.5 w-3.5" />
-          Sebelumnya
-        </button>
-        <button
-          type="button"
-          disabled={page >= totalPages}
-          onClick={() => onPageChange(Math.min(totalPages, page + 1))}
-          className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#DED6C5] bg-[#F5F1E8] px-3 text-[12px] font-semibold text-[#3C3325] transition hover:bg-[#EAE2D1] disabled:cursor-not-allowed disabled:opacity-45"
-        >
-          Berikutnya
-          <ChevronRight className="h-3.5 w-3.5" />
-        </button>
-      </div>
-    </div>
+    <button
+      type="button"
+      onClick={onToggle}
+      aria-label={expanded ? 'Kecilkan tampilan rincian' : 'Perlebar tampilan rincian'}
+      title={expanded ? 'Kecilkan (Esc)' : 'Perlebar rincian layar penuh'}
+      className={`inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-[11.5px] font-semibold transition ${
+        expanded
+          ? 'border-[#16120B] bg-[#16120B] text-[#FCF6E6] hover:bg-[#2C2314]'
+          : 'border-[#DED6C5] bg-[#FAF7F0] text-[#3C3325] hover:border-[#C99B34] hover:bg-[#FCF6E6] hover:text-[#1A1610]'
+      }`}
+    >
+      {expanded ? (
+        <>
+          <Minimize2 className="h-3.5 w-3.5" />
+          Kecilkan
+        </>
+      ) : (
+        <>
+          <Maximize2 className="h-3.5 w-3.5" />
+          Perlebar
+        </>
+      )}
+    </button>
+  );
+}
+
+function ExpandableRincianSection({
+  expanded,
+  onClose,
+  children,
+}: {
+  expanded: boolean;
+  onClose: () => void;
+  children: React.ReactNode;
+}) {
+  useEffect(() => {
+    if (!expanded) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [expanded, onClose]);
+
+  if (!expanded) {
+    return (
+      <section className="overflow-hidden rounded-xl border border-[#E6DFD0] bg-white">
+        {children}
+      </section>
+    );
+  }
+
+  return createPortal(
+    <div
+      className="fixed inset-0 z-[60] flex bg-[#0F0C07]/70 p-2 backdrop-blur-[2px] sm:p-3.5"
+      onClick={onClose}
+    >
+      <section
+        className="flex h-full w-full flex-col overflow-hidden rounded-2xl border border-[#C99B34]/45 bg-white text-[#1A1610] shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {children}
+      </section>
+    </div>,
+    document.body
   );
 }
 
@@ -125,9 +183,8 @@ export function RekapanPembelianView({
 }) {
   const f = useSheetFilter();
   const [categoryFilter, setCategoryFilter] = useState<string>('ALL');
-  const [paymentFilter, setPaymentFilter] = useState<'ALL' | 'CASH' | 'TRANSFER' | 'CAMPURAN'>(
-    'ALL'
-  );
+  const [paymentFilter, setPaymentFilter] = useState<PaymentFilterKey>('ALL');
+  const [expanded, setExpanded] = useState(false);
 
   const searchFiltered = useMemo(
     () =>
@@ -137,7 +194,14 @@ export function RekapanPembelianView({
         (p) => p.tanggal,
         (p) =>
           `${p.no} ${formatDateID(p.tanggal)} ${p.tanggal} ${p.kode} ${p.kadar} ${p.kategori} ${p.kodeMasak} ${p.bank} ${p.namaRekening} ${p.nomorRekening} ${p.rekeningPengirim} ${p.nominal} ${p.pembayaranCash > 0 ? 'cash tunai' : ''} ${p.pembayaranTransferAdmin > 0 ? 'transfer' : ''}`
-      ).sort((a, b) => a.no - b.no),
+      ).sort((a, b) => {
+        const da = String(a.tanggal || '').trim();
+        const db = String(b.tanggal || '').trim();
+        if (!da && !db) return b.no - a.no;
+        if (!da) return 1;
+        if (!db) return -1;
+        return db.localeCompare(da) || b.no - a.no;
+      }),
     [purchases, f.applied]
   );
 
@@ -216,16 +280,11 @@ export function RekapanPembelianView({
 
   const handleSelectCategory = (cat: string) => {
     setCategoryFilter(cat);
-    f.setPage(1);
   };
 
-  const handleSelectPayment = (mode: 'ALL' | 'CASH' | 'TRANSFER' | 'CAMPURAN') => {
+  const handleSelectPayment = (mode: PaymentFilterKey) => {
     setPaymentFilter(mode);
-    f.setPage(1);
   };
-
-  const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
-  const paged = filtered.slice((f.page - 1) * PAGE_SIZE, f.page * PAGE_SIZE);
 
   const totals = useMemo(() => {
     const lmRows = filtered.filter((r) =>
@@ -263,6 +322,8 @@ export function RekapanPembelianView({
         'SELISIH BATU',
         'KATEGORI',
         'NOMINAL',
+        'ADMIN BANK',
+        'NOMINAL + ADMIN',
         'CASH',
         'TRANSFER + ADMIN',
         'NOMINAL JUAL +O:P',
@@ -272,25 +333,30 @@ export function RekapanPembelianView({
         'NOMOR REKENING',
         'REKENING PENGIRIM',
       ],
-      filtered.map((p) => [
-        p.no,
-        formatDateID(p.tanggal),
-        p.kode,
-        p.kadar,
-        p.beratKotor,
-        p.beratBersih,
-        p.selisihBatu,
-        p.kategori,
-        p.nominal,
-        p.pembayaranCash,
-        p.pembayaranTransferAdmin,
-        p.nominalJualOP,
-        p.kodeMasak,
-        p.bank,
-        p.namaRekening,
-        p.nomorRekening,
-        p.rekeningPengirim,
-      ])
+      sortRowsByDateAsc(filtered, (p) => p.tanggal).map((p) => {
+        const admin = getPurchaseAdminFee(p);
+        return [
+          p.no,
+          formatDateID(p.tanggal),
+          p.kode,
+          p.kadar,
+          p.beratKotor,
+          p.beratBersih,
+          p.selisihBatu,
+          p.kategori,
+          p.nominal,
+          admin,
+          p.nominal + admin,
+          p.pembayaranCash,
+          p.pembayaranTransferAdmin,
+          p.nominalJualOP,
+          p.kodeMasak,
+          p.bank,
+          p.namaRekening,
+          p.nomorRekening,
+          p.rekeningPengirim,
+        ];
+      })
     );
     downloadTextFile('rekapan-pembelian-emas-semurni.csv', csv);
   };
@@ -315,88 +381,62 @@ export function RekapanPembelianView({
           onExportCSV={exportCSV}
           onImportCSV={onImportCSV}
           placeholder="Cari tanggal, no. nota, kategori, kadar, bank, nama/no. rekening, metode bayar..."
+          paymentFilter={paymentFilter}
+          onChangePaymentFilter={handleSelectPayment}
+          paymentOptions={[
+            { id: 'ALL', label: 'Semua', activeCls: 'bg-[#16120B] text-[#F4D078]' },
+            {
+              id: 'CASH',
+              label: 'Cash',
+              count: paymentCounts.cash,
+              activeCls: 'bg-[#B88719] text-white',
+            },
+            {
+              id: 'TRANSFER',
+              label: 'Transfer',
+              count: paymentCounts.transfer,
+              activeCls: 'bg-[#1D4ED8] text-white',
+            },
+            {
+              id: 'CAMPURAN',
+              label: 'Campuran',
+              count: paymentCounts.campuran,
+              activeCls: 'bg-[#16794B] text-white',
+            },
+          ]}
         />
 
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E6DFD0] bg-white px-4 py-3">
-          <div className="flex flex-wrap items-center gap-x-5 gap-y-2.5">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="mr-1 text-[11px] font-bold uppercase tracking-wide text-[#7D7058]">
-                Kategori:
-              </span>
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E6DFD0] bg-white px-4 py-2.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="mr-1 text-[11px] font-bold uppercase tracking-wide text-[#7D7058]">
+              Kategori:
+            </span>
+            <button
+              type="button"
+              onClick={() => handleSelectCategory('ALL')}
+              className={`h-7 rounded-lg px-2.5 text-[11.5px] font-semibold transition ${
+                categoryFilter === 'ALL'
+                  ? 'bg-[#16120B] text-[#F4D078]'
+                  : 'bg-[#F5F1E8] text-[#5C513D] hover:bg-[#EAE2D1]'
+              }`}
+            >
+              Semua <span className="font-num opacity-80">({searchFiltered.length})</span>
+            </button>
+            {categoryOptions.map((cat) => (
               <button
+                key={cat}
                 type="button"
-                onClick={() => handleSelectCategory('ALL')}
+                onClick={() => handleSelectCategory(cat)}
                 className={`h-7 rounded-lg px-2.5 text-[11.5px] font-semibold transition ${
-                  categoryFilter === 'ALL'
+                  categoryFilter === cat
                     ? 'bg-[#16120B] text-[#F4D078]'
                     : 'bg-[#F5F1E8] text-[#5C513D] hover:bg-[#EAE2D1]'
                 }`}
               >
-                Semua <span className="font-num opacity-80">({searchFiltered.length})</span>
+                {categoryLabel(cat)}{' '}
+                <span className="font-num opacity-80">({categoryCounts[cat] || 0})</span>
               </button>
-              {categoryOptions.map((cat) => (
-                <button
-                  key={cat}
-                  type="button"
-                  onClick={() => handleSelectCategory(cat)}
-                  className={`h-7 rounded-lg px-2.5 text-[11.5px] font-semibold transition ${
-                    categoryFilter === cat
-                      ? 'bg-[#16120B] text-[#F4D078]'
-                      : 'bg-[#F5F1E8] text-[#5C513D] hover:bg-[#EAE2D1]'
-                  }`}
-                >
-                  {categoryLabel(cat)}{' '}
-                  <span className="font-num opacity-80">({categoryCounts[cat] || 0})</span>
-                </button>
-              ))}
-            </div>
-
-            <div className="hidden h-5 w-px bg-[#E6DFD0] md:block" aria-hidden="true" />
-
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="mr-1 text-[11px] font-bold uppercase tracking-wide text-[#7D7058]">
-                Pembayaran:
-              </span>
-              {(
-                [
-                  { id: 'ALL', label: 'Semua', activeCls: 'bg-[#16120B] text-[#F4D078]' },
-                  {
-                    id: 'CASH',
-                    label: 'Cash',
-                    count: paymentCounts.cash,
-                    activeCls: 'bg-[#B88719] text-white',
-                  },
-                  {
-                    id: 'TRANSFER',
-                    label: 'Transfer',
-                    count: paymentCounts.transfer,
-                    activeCls: 'bg-[#1D4ED8] text-white',
-                  },
-                  {
-                    id: 'CAMPURAN',
-                    label: 'Campuran',
-                    count: paymentCounts.campuran,
-                    activeCls: 'bg-[#16794B] text-white',
-                  },
-                ] as const
-              ).map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => handleSelectPayment(opt.id)}
-                  className={`h-7 rounded-lg px-2.5 text-[11.5px] font-semibold transition ${
-                    paymentFilter === opt.id
-                      ? opt.activeCls
-                      : 'bg-[#F5F1E8] text-[#5C513D] hover:bg-[#EAE2D1]'
-                  }`}
-                >
-                  {opt.label}
-                  {'count' in opt && (
-                    <span className="font-num ml-1 opacity-80">({opt.count})</span>
-                  )}
-                </button>
-              ))}
-            </div>
+            ))}
           </div>
 
           {hasQuickFilter && (
@@ -405,11 +445,10 @@ export function RekapanPembelianView({
               onClick={() => {
                 setCategoryFilter('ALL');
                 setPaymentFilter('ALL');
-                f.setPage(1);
               }}
               className="text-[11.5px] font-semibold text-[#9F710F] underline-offset-2 hover:underline"
             >
-              Reset Filter Cepat
+              Reset Kategori
             </button>
           )}
         </div>
@@ -424,6 +463,10 @@ export function RekapanPembelianView({
             </p>
             <p className="font-num mt-0.5 text-[11px] text-[#7D7058]">
               {filtered.length} transaksi pembelian
+            </p>
+            <p className="font-num mt-0.5 text-[11px] font-semibold text-[#7F590C]">
+              +Admin: {formatRupiah(totals.nominal + totals.biayaAdmin)}
+              {totals.biayaAdmin > 0 ? ` (Admin: ${formatRupiah(totals.biayaAdmin)})` : ''}
             </p>
           </div>
 
@@ -494,18 +537,24 @@ export function RekapanPembelianView({
       </ScrollReveal>
 
       <ScrollReveal delayMs={60}>
-        <section className="overflow-hidden rounded-xl border border-[#E6DFD0] bg-white">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#EFE8DA] px-5 py-3.5">
+        <ExpandableRincianSection expanded={expanded} onClose={() => setExpanded(false)}>
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#EFE8DA] px-5 py-3.5">
             <h2 className="text-[14px] font-bold text-[#1A1610]">
               Rincian: REKAPAN PEMBELIAN EMAS
             </h2>
-            <MagneticButton
-              onClick={() => onOpenModal({ type: 'add_rekapan' })}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[#B88719] px-3 py-1.5 text-[12px] font-bold text-white hover:bg-[#9F710F]"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              Tambah Pembelian
-            </MagneticButton>
+            <div className="flex flex-wrap items-center gap-2">
+              <RincianExpandButton
+                expanded={expanded}
+                onToggle={() => setExpanded((v) => !v)}
+              />
+              <MagneticButton
+                onClick={() => onOpenModal({ type: 'add_rekapan' })}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#B88719] px-3 py-1.5 text-[12px] font-bold text-white hover:bg-[#9F710F]"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Tambah Pembelian
+              </MagneticButton>
+            </div>
           </div>
 
           {filtered.length === 0 ? (
@@ -522,19 +571,25 @@ export function RekapanPembelianView({
               </MagneticButton>
             </div>
           ) : (
-            <div className="table-scroll overflow-x-auto">
-              <table className="w-full min-w-[1380px] border-collapse text-[12px]">
-                <thead>
+            <div
+              className={`table-scroll overflow-auto ${
+                expanded ? 'min-h-0 flex-1' : 'max-h-[68vh]'
+              }`}
+            >
+              <table className="w-full min-w-[1580px] border-collapse text-[12px]">
+                <thead className="sticky top-0 z-10 shadow-[0_1px_0_0_#E6DFD0]">
                   <tr className="border-b border-[#E6DFD0] bg-[#FAF7F0] text-left text-[11px] font-bold text-[#5C513D]">
                     <th className="px-3 py-2.5">NO</th>
                     <th className="px-3 py-2.5">TANGGAL</th>
-                    <th className="px-3 py-2.5">KODE</th>
+                    <th className="px-3 py-2.5">NO. NOTA</th>
                     <th className="px-3 py-2.5">KADAR</th>
                     <th className="px-3 py-2.5 text-right">BRT KOTOR</th>
                     <th className="px-3 py-2.5 text-right">BRT BERSIH</th>
                     <th className="px-3 py-2.5 text-right">BATU</th>
                     <th className="px-3 py-2.5">KATEGORI</th>
                     <th className="px-3 py-2.5 text-right">NOMINAL</th>
+                    <th className="px-3 py-2.5 text-right text-[#7F590C]">ADMIN</th>
+                    <th className="px-3 py-2.5 text-right text-[#7F590C]">NOMINAL + ADMIN</th>
                     <th className="px-3 py-2.5 text-right">CASH</th>
                     <th className="px-3 py-2.5 text-right">TF + ADMIN</th>
                     <th className="px-3 py-2.5 text-right">JUAL +O:P</th>
@@ -546,114 +601,131 @@ export function RekapanPembelianView({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#F2ECE0]">
-                  {paged.map((p) => (
-                    <tr key={p.id} className="transition-colors hover:bg-[#FCF9F2]">
-                      <td className="font-num px-3 py-2.5 text-[#6B5F49]">{p.no}</td>
-                      <td className="font-num whitespace-nowrap px-3 py-2.5">
-                        {formatDateID(p.tanggal)}
-                      </td>
-                      <td className="font-num whitespace-nowrap px-3 py-2.5 font-semibold text-[#1A1610]">
-                        {p.kode}
-                      </td>
-                      <td className="font-num whitespace-nowrap px-3 py-2.5">{p.kadar}</td>
-                      <td className="font-num px-3 py-2.5 text-right">
-                        {p.beratKotor.toLocaleString('id-ID', { minimumFractionDigits: 3 })}
-                      </td>
-                      <td className="font-num px-3 py-2.5 text-right font-semibold text-[#1A1610]">
-                        {p.beratBersih.toLocaleString('id-ID', { minimumFractionDigits: 3 })}
-                      </td>
-                      <td
-                        className={`font-num px-3 py-2.5 text-right ${
-                          p.selisihBatu > 0 ? 'font-semibold text-[#B91C1C]' : 'text-[#A0947D]'
-                        }`}
-                      >
-                        {p.selisihBatu.toLocaleString('id-ID', { minimumFractionDigits: 3 })}
-                      </td>
-                      <td className="whitespace-nowrap px-3 py-2.5 font-semibold text-[#3C3325]">
-                        {p.kategori}
-                      </td>
-                      <td className="font-num whitespace-nowrap px-3 py-2.5 text-right font-semibold text-[#1A1610]">
-                        {formatRupiah(p.nominal)}
-                      </td>
-                      <td className="font-num whitespace-nowrap px-3 py-2.5 text-right text-[#6B5F49]">
-                        {p.pembayaranCash > 0 ? formatRupiah(p.pembayaranCash) : '-'}
-                      </td>
-                      <td className="font-num whitespace-nowrap px-3 py-2.5 text-right">
-                        {p.pembayaranTransferAdmin > 0
-                          ? formatRupiah(p.pembayaranTransferAdmin)
-                          : '-'}
-                      </td>
-                      <td className="font-num whitespace-nowrap px-3 py-2.5 text-right text-[#6B5F49]">
-                        {p.nominalJualOP > 0 ? formatRupiah(p.nominalJualOP) : '-'}
-                      </td>
-                      <td className="font-num px-3 py-2.5 text-center font-semibold text-[#7F590C]">
-                        {p.kodeMasak}
-                      </td>
-                      <td className="whitespace-nowrap px-3 py-2.5 font-medium">{p.bank}</td>
-                      <td className="whitespace-nowrap px-3 py-2.5">
-                        {p.namaRekening && p.namaRekening !== '-' ? (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              onOpenModal({
-                                type: 'sync_rekening',
-                                rekeningTarget: {
-                                  namaRekening: p.namaRekening,
-                                  nomorRekening: p.nomorRekening,
-                                  bank: p.bank,
-                                },
-                              })
-                            }
-                            title="Klik untuk menyinkronkan Nama & Nomor Rekening ke semua transaksi yang sama"
-                            className="font-semibold text-[#7F590C] underline decoration-[#C99B34]/60 underline-offset-2 transition hover:text-[#16120B] hover:decoration-[#B88719]"
-                          >
-                            {p.namaRekening}
-                          </button>
-                        ) : (
-                          <span className="text-[#A0947D]">-</span>
-                        )}
-                      </td>
-                      <td className="font-num whitespace-nowrap px-3 py-2.5 text-[#5C513D]">
-                        {p.nomorRekening}
-                      </td>
-                      <td className="whitespace-nowrap px-3 py-2.5 text-right">
-                        <div className="inline-flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              onOpenModal({
-                                type: 'nota_pembelian',
-                                notaTarget: { kode: p.kode, tanggal: p.tanggal },
-                              })
-                            }
-                            aria-label={`Lihat nota pembelian ${p.kode}`}
-                            title="Lihat nota pembelian"
-                            className="rounded p-1 text-[#7F590C] hover:bg-[#FDF4DE] hover:text-[#16120B]"
-                          >
-                            <Receipt className="h-3.5 w-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => onOpenModal({ type: 'edit_rekapan', itemId: p.id })}
-                            aria-label={`Edit pembelian ${p.kode}`}
-                            title="Edit baris ini"
-                            className="inline-flex items-center gap-1 rounded-md border border-[#DED6C5] bg-[#FAF7F0] px-2 py-1 text-[11px] font-semibold text-[#3C3325] hover:border-[#C99B34] hover:bg-[#FCF6E6] hover:text-[#1A1610]"
-                          >
-                            <Pencil className="h-3 w-3" />
-                            Edit
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => onDeletePurchase(p.id)}
-                            aria-label={`Hapus pembelian ${p.kode}`}
-                            className="rounded p-1 text-[#A0947D] hover:bg-red-50 hover:text-[#B91C1C]"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
+                  {filtered.map((p) => {
+                    const admin = getPurchaseAdminFee(p);
+                    return (
+                      <tr key={p.id} className="transition-colors hover:bg-[#FCF9F2]">
+                        <td className="font-num px-3 py-2.5 text-[#6B5F49]">{p.no}</td>
+                        <td className="font-num whitespace-nowrap px-3 py-2.5">
+                          {formatDateID(p.tanggal)}
+                        </td>
+                        <td className="font-num whitespace-nowrap px-3 py-2.5 font-semibold text-[#1A1610]">
+                          {p.kode}
+                        </td>
+                        <td className="font-num whitespace-nowrap px-3 py-2.5">{p.kadar}</td>
+                        <td className="font-num px-3 py-2.5 text-right">
+                          {p.beratKotor.toLocaleString('id-ID', { minimumFractionDigits: 3 })}
+                        </td>
+                        <td className="font-num px-3 py-2.5 text-right font-semibold text-[#1A1610]">
+                          {p.beratBersih.toLocaleString('id-ID', { minimumFractionDigits: 3 })}
+                        </td>
+                        <td
+                          className={`font-num px-3 py-2.5 text-right ${
+                            p.selisihBatu > 0 ? 'font-semibold text-[#B91C1C]' : 'text-[#A0947D]'
+                          }`}
+                        >
+                          {p.selisihBatu.toLocaleString('id-ID', { minimumFractionDigits: 3 })}
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-2.5 font-semibold text-[#3C3325]">
+                          {p.kategori}
+                        </td>
+                        <td className="font-num whitespace-nowrap px-3 py-2.5 text-right font-semibold text-[#1A1610]">
+                          {formatRupiah(p.nominal)}
+                        </td>
+                        <td
+                          className={`font-num whitespace-nowrap px-3 py-2.5 text-right ${
+                            admin > 0 ? 'font-semibold text-[#7F590C]' : 'text-[#A0947D]'
+                          }`}
+                        >
+                          {admin > 0 ? formatRupiah(admin) : '-'}
+                        </td>
+                        <td
+                          className={`font-num whitespace-nowrap bg-[#FDF9EE] px-3 py-2.5 text-right font-semibold ${
+                            admin > 0 ? 'text-[#6E4D08]' : 'text-[#1A1610]'
+                          }`}
+                        >
+                          {formatRupiah(p.nominal + admin)}
+                        </td>
+                        <td className="font-num whitespace-nowrap px-3 py-2.5 text-right text-[#6B5F49]">
+                          {p.pembayaranCash > 0 ? formatRupiah(p.pembayaranCash) : '-'}
+                        </td>
+                        <td className="font-num whitespace-nowrap px-3 py-2.5 text-right">
+                          {p.pembayaranTransferAdmin > 0
+                            ? formatRupiah(p.pembayaranTransferAdmin)
+                            : '-'}
+                        </td>
+                        <td className="font-num whitespace-nowrap px-3 py-2.5 text-right text-[#6B5F49]">
+                          {p.nominalJualOP > 0 ? formatRupiah(p.nominalJualOP) : '-'}
+                        </td>
+                        <td className="font-num px-3 py-2.5 text-center font-semibold text-[#7F590C]">
+                          {p.kodeMasak}
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-2.5 font-medium">{p.bank}</td>
+                        <td className="whitespace-nowrap px-3 py-2.5">
+                          {p.namaRekening && p.namaRekening !== '-' ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onOpenModal({
+                                  type: 'sync_rekening',
+                                  rekeningTarget: {
+                                    namaRekening: p.namaRekening,
+                                    nomorRekening: p.nomorRekening,
+                                    bank: p.bank,
+                                  },
+                                })
+                              }
+                              title="Klik untuk menyinkronkan Nama & Nomor Rekening ke semua transaksi yang sama"
+                              className="font-semibold text-[#7F590C] underline decoration-[#C99B34]/60 underline-offset-2 transition hover:text-[#16120B] hover:decoration-[#B88719]"
+                            >
+                              {p.namaRekening}
+                            </button>
+                          ) : (
+                            <span className="text-[#A0947D]">-</span>
+                          )}
+                        </td>
+                        <td className="font-num whitespace-nowrap px-3 py-2.5 text-[#5C513D]">
+                          {p.nomorRekening}
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-2.5 text-right">
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onOpenModal({
+                                  type: 'nota_pembelian',
+                                  notaTarget: { kode: p.kode, tanggal: p.tanggal },
+                                })
+                              }
+                              aria-label={`Lihat nota pembelian ${p.kode}`}
+                              title="Lihat nota pembelian"
+                              className="rounded p-1 text-[#7F590C] hover:bg-[#FDF4DE] hover:text-[#16120B]"
+                            >
+                              <Receipt className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onOpenModal({ type: 'edit_rekapan', itemId: p.id })}
+                              aria-label={`Edit pembelian ${p.kode}`}
+                              title="Edit baris ini"
+                              className="inline-flex items-center gap-1 rounded-md border border-[#DED6C5] bg-[#FAF7F0] px-2 py-1 text-[11px] font-semibold text-[#3C3325] hover:border-[#C99B34] hover:bg-[#FCF6E6] hover:text-[#1A1610]"
+                            >
+                              <Pencil className="h-3 w-3" />
+                              Edit
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onDeletePurchase(p.id)}
+                              aria-label={`Hapus pembelian ${p.kode}`}
+                              className="rounded p-1 text-[#A0947D] hover:bg-red-50 hover:text-[#B91C1C]"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
                 <tfoot>
                   <tr className="border-t-2 border-[#D8CCB2] bg-[#FAF7F0] font-bold text-[#1A1610]">
@@ -673,6 +745,12 @@ export function RekapanPembelianView({
                     <td className="font-num px-3 py-2.5 text-right">
                       {formatRupiah(totals.nominal)}
                     </td>
+                    <td className="font-num px-3 py-2.5 text-right text-[#7F590C]">
+                      {formatRupiah(totals.biayaAdmin)}
+                    </td>
+                    <td className="font-num bg-[#FDF6E3] px-3 py-2.5 text-right text-[#6E4D08]">
+                      {formatRupiah(totals.nominal + totals.biayaAdmin)}
+                    </td>
                     <td className="font-num px-3 py-2.5 text-right">
                       {formatRupiah(totals.cash)}
                     </td>
@@ -689,13 +767,8 @@ export function RekapanPembelianView({
             </div>
           )}
 
-          <PaginationBar
-            page={f.page}
-            totalPages={totalPages}
-            totalRows={filtered.length}
-            onPageChange={f.setPage}
-          />
-        </section>
+          <RowCountBar totalRows={filtered.length} />
+        </ExpandableRincianSection>
       </ScrollReveal>
     </div>
   );
@@ -717,8 +790,10 @@ export function AsumsiMasakView({
   onOpenModal?: (req: ModalRequest) => void;
 }) {
   const f = useSheetFilter();
+  const [paymentFilter, setPaymentFilter] = useState<PaymentFilterKey>('ALL');
+  const [expanded, setExpanded] = useState(false);
 
-  const filteredPurchases = useMemo(
+  const searchPurchases = useMemo(
     () =>
       filterByDateAndQuery(
         purchases,
@@ -730,15 +805,101 @@ export function AsumsiMasakView({
     [purchases, f.applied]
   );
 
+  const asumsiPaymentCounts = useMemo(() => {
+    const eligible = searchPurchases.filter((p) => !isLMPurchaseCategory(p.kategori));
+    let cash = 0;
+    let transfer = 0;
+    let campuran = 0;
+    for (const p of eligible) {
+      const m = getPurchasePaymentMethod(p);
+      if (m === 'CASH') cash += 1;
+      else if (m === 'TRANSFER') transfer += 1;
+      else if (m === 'CAMPURAN') campuran += 1;
+    }
+    return { cash, transfer, campuran };
+  }, [searchPurchases]);
+
+  const filteredPurchases = useMemo(
+    () =>
+      paymentFilter === 'ALL'
+        ? searchPurchases
+        : searchPurchases.filter((p) => getPurchasePaymentMethod(p) === paymentFilter),
+    [searchPurchases, paymentFilter]
+  );
+
   const result = useMemo(
     () => computeAsumsiMasak(filteredPurchases, config),
     [filteredPurchases, config]
   );
 
-  const totalPages = Math.max(1, Math.ceil(result.items.length / PAGE_SIZE));
-  const paged = result.items.slice((f.page - 1) * PAGE_SIZE, f.page * PAGE_SIZE);
-
   const exportCSV = () => {
+    const csvRows: (string | number)[][] = result.items.map((r) => [
+      r.no,
+      formatDateID(r.tanggal),
+      r.kode,
+      r.kodeMasak,
+      r.kategori,
+      r.kadarRaw,
+      r.kadarPersen.toFixed(2),
+      r.beratBersih.toFixed(3),
+      r.estimasiGram24kSetelahSusut.toFixed(3),
+      Math.round(r.modalPembelian),
+      Math.round(r.biayaAdmin),
+      Math.round(r.modalPlusAdmin),
+      Math.round(r.biayaMasak),
+      Math.round(r.modalPlusBiaya),
+      Math.round(r.modalPlusBiayaPlusAdmin),
+      Math.round(r.estimasiNilaiJual),
+      Math.round(r.estimasiLaba),
+      Math.round(r.estimasiLabaSetelahAdmin),
+      r.marginPersen.toFixed(2),
+    ]);
+
+    if (result.items.length > 0) {
+      csvRows.push([
+        '',
+        '',
+        '',
+        '',
+        `TOTAL (Incl. Tembakan · ${result.totals.jumlahItem} item)`,
+        '',
+        '',
+        result.totals.totalBeratBersih.toFixed(3),
+        result.totals.totalEstimasiGram24k.toFixed(3),
+        Math.round(result.totals.totalModalPembelian),
+        Math.round(result.totals.totalBiayaAdmin),
+        Math.round(result.totals.totalModalPlusAdmin),
+        Math.round(result.totals.totalBiayaMasak),
+        Math.round(result.totals.totalModalPlusBiaya),
+        Math.round(result.totals.totalModalPlusBiayaPlusAdmin),
+        Math.round(result.totals.totalEstimasiNilaiJual),
+        Math.round(result.totals.totalEstimasiLaba),
+        Math.round(result.totals.totalEstimasiLabaSetelahAdmin),
+        result.totals.marginPersen.toFixed(2),
+      ]);
+      csvRows.push([
+        '',
+        '',
+        '',
+        '',
+        `TOTAL TANPA TEMBAKAN (${result.totalsTanpaTembakan.jumlahItem} item)`,
+        '',
+        '',
+        result.totalsTanpaTembakan.totalBeratBersih.toFixed(3),
+        result.totalsTanpaTembakan.totalEstimasiGram24k.toFixed(3),
+        Math.round(result.totalsTanpaTembakan.totalModalPembelian),
+        Math.round(result.totalsTanpaTembakan.totalBiayaAdmin),
+        Math.round(result.totalsTanpaTembakan.totalModalPlusAdmin),
+        Math.round(result.totalsTanpaTembakan.totalBiayaMasak),
+        Math.round(result.totalsTanpaTembakan.totalModalPlusBiaya),
+        Math.round(result.totalsTanpaTembakan.totalModalPlusBiayaPlusAdmin),
+        Math.round(result.totalsTanpaTembakan.totalEstimasiNilaiJual),
+        Math.round(result.totalsTanpaTembakan.totalEstimasiLaba),
+        Math.round(result.totalsTanpaTembakan.totalEstimasiLabaSetelahAdmin),
+        result.totalsTanpaTembakan.marginPersen.toFixed(2),
+      ]);
+    }
+
     const csv = buildCSVContent(
       [
         'NO',
@@ -751,27 +912,17 @@ export function AsumsiMasakView({
         'BERAT BERSIH (G)',
         'ESTIMASI 24K (G)',
         'MODAL PEMBELIAN',
+        'ADMIN BANK',
+        'MODAL + ADMIN',
         'BIAYA MASAK',
+        'MODAL + BIAYA',
+        'MODAL + BIAYA + ADMIN',
         'ESTIMASI NILAI JUAL',
         'ESTIMASI LABA',
+        'ESTIMASI LABA STLH ADMIN',
         'MARGIN %',
       ],
-      result.items.map((r) => [
-        r.no,
-        formatDateID(r.tanggal),
-        r.kode,
-        r.kodeMasak,
-        r.kategori,
-        r.kadarRaw,
-        r.kadarPersen.toFixed(2),
-        r.beratBersih.toFixed(3),
-        r.estimasiGram24kSetelahSusut.toFixed(3),
-        Math.round(r.modalPembelian),
-        Math.round(r.biayaMasak),
-        Math.round(r.estimasiNilaiJual),
-        Math.round(r.estimasiLaba),
-        r.marginPersen.toFixed(2),
-      ])
+      csvRows
     );
     downloadTextFile('asumsi-masak-semurni.csv', csv);
   };
@@ -782,9 +933,35 @@ export function AsumsiMasakView({
         draft={f.draft}
         onChangeDraft={f.setDraft}
         onApply={f.apply}
-        onReset={f.reset}
+        onReset={() => {
+          f.reset();
+          setPaymentFilter('ALL');
+        }}
         onExportCSV={exportCSV}
         placeholder="Cari tanggal, no. nota, kode masak, kadar, kategori..."
+        paymentFilter={paymentFilter}
+        onChangePaymentFilter={setPaymentFilter}
+        paymentOptions={[
+          { id: 'ALL', label: 'Semua', activeCls: 'bg-[#16120B] text-[#F4D078]' },
+          {
+            id: 'CASH',
+            label: 'Cash',
+            count: asumsiPaymentCounts.cash,
+            activeCls: 'bg-[#B88719] text-white',
+          },
+          {
+            id: 'TRANSFER',
+            label: 'Transfer',
+            count: asumsiPaymentCounts.transfer,
+            activeCls: 'bg-[#1D4ED8] text-white',
+          },
+          {
+            id: 'CAMPURAN',
+            label: 'Campuran',
+            count: asumsiPaymentCounts.campuran,
+            activeCls: 'bg-[#16794B] text-white',
+          },
+        ]}
       />
 
       {/* Interactive Asumsi Parameters */}
@@ -796,7 +973,7 @@ export function AsumsiMasakView({
                 Parameter Simulasi Asumsi Masak
               </h2>
               <p className="text-[12px] text-[#7D7058]">
-                Khusus emas perhiasan &amp; leburan dari Sheet 1 — Logam Mulia (LM) tidak dimasukkan.
+                Khusus emas perhiasan &amp; leburan dari Sheet 1 — item Logam Mulia (LM) dikecualikan dan otomatis masuk ke 4. Stock LM.
               </p>
             </div>
           </div>
@@ -881,16 +1058,27 @@ export function AsumsiMasakView({
               {formatGram(result.totals.totalEstimasiGram24k)}
             </p>
             <p className="font-num text-[11px] text-[#7D7058]">
-              dari {formatGram(result.totals.totalBeratBersih)} bersih
+              dari <span className="font-semibold text-[#1A1610]">{formatGram(result.totals.totalBeratBersih)}</span> bersih
+            </p>
+            <p className="font-num mt-0.5 text-[11px] font-semibold text-[#7F590C]">
+              Tanpa Tembakan: {formatGram(result.totalsTanpaTembakan.totalBeratBersih)}
+              {result.totalsTembakan.jumlahItem > 0
+                ? ` (Temb: ${formatGram(result.totalsTembakan.totalBeratBersih)})`
+                : ''}
             </p>
           </div>
           <div className="rounded-xl border border-[#E6DFD0] bg-white px-4 py-3.5">
-            <p className="text-[11px] font-semibold text-[#7D7058]">Modal + Biaya Masak</p>
+            <p className="text-[11px] font-semibold text-[#7D7058]">Modal + Biaya + Admin</p>
             <p className="font-num mt-0.5 text-[20px] font-semibold text-[#1A1610]">
-              {formatRupiah(result.totals.totalModalPembelian + result.totals.totalBiayaMasak)}
+              {formatRupiah(result.totals.totalModalPlusBiayaPlusAdmin)}
             </p>
             <p className="font-num text-[11px] text-[#7D7058]">
-              Biaya masak: {formatRupiah(result.totals.totalBiayaMasak)}
+              Biasa: {formatRupiah(result.totals.totalModalPlusBiaya)} · Admin:{' '}
+              {formatRupiah(result.totals.totalBiayaAdmin)}
+            </p>
+            <p className="font-num mt-0.5 text-[11px] font-semibold text-[#7F590C]">
+              Tanpa Temb.: {formatRupiah(result.totalsTanpaTembakan.totalModalPlusBiaya)} · +Admin:{' '}
+              {formatRupiah(result.totalsTanpaTembakan.totalModalPlusBiayaPlusAdmin)}
             </p>
           </div>
           <div className="rounded-xl border border-[#E6DFD0] bg-white px-4 py-3.5">
@@ -900,6 +1088,9 @@ export function AsumsiMasakView({
             </p>
             <p className="font-num text-[11px] text-[#7D7058]">
               @{formatRupiah(config.hargaEmas24kPerGram)}/g
+            </p>
+            <p className="font-num mt-0.5 text-[11px] font-semibold text-[#7F590C]">
+              Tanpa Tembakan: {formatRupiah(result.totalsTanpaTembakan.totalEstimasiNilaiJual)}
             </p>
           </div>
           <div className="rounded-xl border border-[#E6DFD0] bg-white px-4 py-3.5">
@@ -913,7 +1104,14 @@ export function AsumsiMasakView({
               {formatRupiah(result.totals.totalEstimasiLaba)}
             </p>
             <p className="font-num text-[11px] text-[#7D7058]">
-              Margin: {formatPercent(result.totals.marginPersen)}
+              Stlh Admin: {result.totals.totalEstimasiLabaSetelahAdmin >= 0 ? '+' : ''}
+              {formatRupiah(result.totals.totalEstimasiLabaSetelahAdmin)} (
+              {formatPercent(result.totals.marginPersen)})
+            </p>
+            <p className="font-num mt-0.5 text-[11px] font-semibold text-[#7F590C]">
+              Tanpa Temb. (+Admin):{' '}
+              {result.totalsTanpaTembakan.totalEstimasiLabaSetelahAdmin >= 0 ? '+' : ''}
+              {formatRupiah(result.totalsTanpaTembakan.totalEstimasiLabaSetelahAdmin)}
             </p>
           </div>
         </div>
@@ -929,15 +1127,23 @@ export function AsumsiMasakView({
               </h2>
             </div>
             <div className="table-scroll overflow-x-auto">
-              <table className="w-full min-w-[780px] text-[12px]">
+              <table className="w-full min-w-[1320px] text-[12px]">
                 <thead>
                   <tr className="border-b border-[#E6DFD0] bg-[#FAF7F0] text-left text-[11px] font-bold text-[#5C513D]">
                     <th className="px-4 py-2.5">KODE MASAK</th>
                     <th className="px-4 py-2.5 text-right">ITEM</th>
                     <th className="px-4 py-2.5 text-right">RATA KADAR</th>
                     <th className="px-4 py-2.5 text-right">BRT BERSIH</th>
+                    <th className="px-4 py-2.5 text-right text-[#7F590C]">BERSIH (TANPA TEMB.)</th>
                     <th className="px-4 py-2.5 text-right">EST. 24K</th>
-                    <th className="px-4 py-2.5 text-right">MODAL + MASAK</th>
+                    <th className="px-4 py-2.5 text-right">MODAL + BIAYA</th>
+                    <th className="px-4 py-2.5 text-right text-[#7F590C]">ADMIN BANK</th>
+                    <th className="px-4 py-2.5 text-right text-[#7F590C]">
+                      MODAL + BIAYA + ADMIN
+                    </th>
+                    <th className="px-4 py-2.5 text-right text-[#7F590C]">
+                      TANPA TEMB. (+ADMIN)
+                    </th>
                     <th className="px-4 py-2.5 text-right">EST. JUAL</th>
                     <th className="px-4 py-2.5 text-right">EST. LABA</th>
                   </tr>
@@ -955,22 +1161,37 @@ export function AsumsiMasakView({
                       <td className="font-num px-4 py-2.5 text-right">
                         {formatGram(b.totalBeratBersih)}
                       </td>
+                      <td className="font-num bg-[#FDF9EE] px-4 py-2.5 text-right font-semibold text-[#7F590C]">
+                        {formatGram(b.totalBeratBersihTanpaTembakan)}
+                      </td>
                       <td className="font-num px-4 py-2.5 text-right font-semibold text-[#1A1610]">
                         {formatGram(b.totalEstimasiGram24k)}
                       </td>
                       <td className="font-num px-4 py-2.5 text-right">
-                        {formatRupiah(b.totalModalPembelian + b.totalBiayaMasak)}
+                        {formatRupiah(b.totalModalPlusBiaya)}
+                      </td>
+                      <td className="font-num px-4 py-2.5 text-right text-[#7F590C]">
+                        {b.totalBiayaAdmin > 0 ? formatRupiah(b.totalBiayaAdmin) : '-'}
+                      </td>
+                      <td className="font-num bg-[#FDF9EE] px-4 py-2.5 text-right font-semibold text-[#1A1610]">
+                        {formatRupiah(b.totalModalPlusBiayaPlusAdmin)}
+                      </td>
+                      <td className="font-num bg-[#FDF9EE] px-4 py-2.5 text-right font-semibold text-[#7F590C]">
+                        {formatRupiah(b.totalModalPlusBiayaPlusAdminTanpaTembakan)}
                       </td>
                       <td className="font-num px-4 py-2.5 text-right">
                         {formatRupiah(b.totalEstimasiNilaiJual)}
                       </td>
                       <td
                         className={`font-num px-4 py-2.5 text-right font-semibold ${
-                          b.totalEstimasiLaba >= 0 ? 'text-[#16794B]' : 'text-[#B91C1C]'
+                          b.totalEstimasiLabaSetelahAdmin >= 0
+                            ? 'text-[#16794B]'
+                            : 'text-[#B91C1C]'
                         }`}
                       >
-                        {b.totalEstimasiLaba >= 0 ? '+' : ''}
-                        {formatRupiah(b.totalEstimasiLaba)} ({formatPercent(b.marginPersen, 1)})
+                        {b.totalEstimasiLabaSetelahAdmin >= 0 ? '+' : ''}
+                        {formatRupiah(b.totalEstimasiLabaSetelahAdmin)} (
+                        {formatPercent(b.marginPersen, 1)})
                       </td>
                     </tr>
                   ))}
@@ -983,9 +1204,13 @@ export function AsumsiMasakView({
 
       {/* Detailed Asumsi Table */}
       <ScrollReveal delayMs={100}>
-        <section className="overflow-hidden rounded-xl border border-[#E6DFD0] bg-white">
-          <div className="border-b border-[#EFE8DA] px-5 py-3.5">
+        <ExpandableRincianSection expanded={expanded} onClose={() => setExpanded(false)}>
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#EFE8DA] px-5 py-3.5">
             <h2 className="text-[14px] font-bold text-[#1A1610]">Rincian: ASUMSI MASAK</h2>
+            <RincianExpandButton
+              expanded={expanded}
+              onToggle={() => setExpanded((v) => !v)}
+            />
           </div>
 
           {result.items.length === 0 ? (
@@ -993,9 +1218,13 @@ export function AsumsiMasakView({
               Tidak ada data sesuai filter.
             </div>
           ) : (
-            <div className="table-scroll overflow-x-auto">
-              <table className="w-full min-w-[960px] text-[11.5px]">
-                <thead>
+            <div
+              className={`table-scroll overflow-auto ${
+                expanded ? 'min-h-0 flex-1' : 'max-h-[68vh]'
+              }`}
+            >
+              <table className="w-full min-w-[1440px] text-[11.5px]">
+                <thead className="sticky top-0 z-10 shadow-[0_1px_0_0_#E6DFD0]">
                   <tr className="border-b border-[#E6DFD0] bg-[#FAF7F0] text-left text-[10.5px] font-bold text-[#5C513D]">
                     <th className="px-2.5 py-2.5">NO</th>
                     <th className="px-2.5 py-2.5">TGL</th>
@@ -1003,89 +1232,303 @@ export function AsumsiMasakView({
                     <th className="px-2 py-2.5 text-center">MSK</th>
                     <th className="px-2.5 py-2.5">KATEGORI</th>
                     <th className="px-2.5 py-2.5">KADAR</th>
-                    <th className="px-2 py-2.5 text-right">MURNI</th>
+                    <th className="px-2.5 py-2.5 text-right">MURNI</th>
                     <th className="px-2.5 py-2.5 text-right">BERSIH</th>
                     <th className="px-2.5 py-2.5 text-right">EST. 24K</th>
                     <th className="px-2.5 py-2.5 text-right">MODAL</th>
+                    <th className="px-2.5 py-2.5 text-right text-[#7F590C]">ADMIN</th>
+                    <th className="px-2.5 py-2.5 text-right text-[#7F590C]">MODAL+ADMIN</th>
                     <th className="px-2.5 py-2.5 text-right">BIAYA</th>
+                    <th className="px-2.5 py-2.5 text-right">MODAL+BIAYA</th>
+                    <th className="px-2.5 py-2.5 text-right text-[#7F590C]">MODAL+BIAYA+ADMIN</th>
                     <th className="px-2.5 py-2.5 text-right">EST. JUAL</th>
                     <th className="px-2.5 py-2.5 text-right">EST. LABA</th>
+                    <th className="px-2.5 py-2.5 text-right text-[#7F590C]">LABA STLH ADMIN</th>
                     {onOpenModal && <th className="px-2.5 py-2.5 text-right">AKSI</th>}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#F2ECE0]">
-                  {paged.map((row) => (
-                    <tr key={row.purchaseId} className="hover:bg-[#FCF9F2]">
-                      <td className="font-num px-2.5 py-2 text-[#6B5F49]">{row.no}</td>
-                      <td className="font-num whitespace-nowrap px-2.5 py-2">
-                        {formatDateID(row.tanggal)}
-                      </td>
-                      <td className="font-num whitespace-nowrap px-2.5 py-2 font-semibold text-[#1A1610]">
-                        {row.kode}
-                      </td>
-                      <td className="font-num px-2 py-2 text-center font-semibold text-[#7F590C]">
-                        {row.kodeMasak}
-                      </td>
-                      <td className="whitespace-nowrap px-2.5 py-2">{row.kategori}</td>
-                      <td className="font-num max-w-[115px] truncate px-2.5 py-2" title={row.kadarRaw}>
-                        {row.kadarRaw}
-                      </td>
-                      <td className="font-num whitespace-nowrap px-2.5 py-2 text-right">
-                        {formatPercent(row.kadarPersen, 1)}
-                      </td>
-                      <td className="font-num whitespace-nowrap px-2.5 py-2 text-right">
-                        {row.beratBersih.toFixed(3)}
-                      </td>
-                      <td className="font-num whitespace-nowrap px-2.5 py-2 text-right font-semibold text-[#1A1610]">
-                        {row.estimasiGram24kSetelahSusut.toFixed(3)}
-                      </td>
-                      <td className="font-num whitespace-nowrap px-2.5 py-2 text-right">
-                        {formatRupiah(row.modalPembelian)}
-                      </td>
-                      <td className="font-num whitespace-nowrap px-2.5 py-2 text-right text-[#6B5F49]">
-                        {row.biayaMasak > 0 ? formatRupiah(row.biayaMasak) : '-'}
-                      </td>
-                      <td className="font-num whitespace-nowrap px-2.5 py-2 text-right">
-                        {formatRupiah(row.estimasiNilaiJual)}
-                      </td>
-                      <td
-                        className={`font-num whitespace-nowrap px-2.5 py-2 text-right font-semibold ${
-                          row.estimasiLaba >= 0 ? 'text-[#16794B]' : 'text-[#B91C1C]'
-                        }`}
+                  {result.items.map((row) => {
+                    const isTembakan = String(row.kategori || '')
+                      .toUpperCase()
+                      .includes('TEMBAKAN');
+                    return (
+                      <tr
+                        key={row.purchaseId}
+                        className={`hover:bg-[#FCF9F2] ${isTembakan ? 'bg-[#FFFBF0]' : ''}`}
                       >
-                        {row.estimasiLaba >= 0 ? '+' : ''}
-                        {formatRupiah(row.estimasiLaba)}
-                      </td>
-                      {onOpenModal && (
-                        <td className="whitespace-nowrap px-2.5 py-2 text-right">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              onOpenModal({ type: 'edit_rekapan', itemId: row.purchaseId })
-                            }
-                            aria-label={`Edit data pembelian ${row.kode}`}
-                            title="Edit data sumber di 1. Rekapan Pembelian"
-                            className="inline-flex items-center gap-1 rounded-md border border-[#DED6C5] bg-[#FAF7F0] px-2 py-1 text-[11px] font-semibold text-[#3C3325] hover:border-[#C99B34] hover:bg-[#FCF6E6] hover:text-[#1A1610]"
-                          >
-                            <Pencil className="h-3 w-3" />
-                            Edit
-                          </button>
+                        <td className="font-num px-2.5 py-2 text-[#6B5F49]">{row.no}</td>
+                        <td className="font-num whitespace-nowrap px-2.5 py-2">
+                          {formatDateID(row.tanggal)}
                         </td>
-                      )}
-                    </tr>
-                  ))}
+                        <td className="font-num whitespace-nowrap px-2.5 py-2 font-semibold text-[#1A1610]">
+                          {row.kode}
+                        </td>
+                        <td className="font-num px-2 py-2 text-center font-semibold text-[#7F590C]">
+                          {row.kodeMasak}
+                        </td>
+                        <td className="whitespace-nowrap px-2.5 py-2 font-medium text-[#3C3325]">
+                          {row.kategori}
+                        </td>
+                        <td
+                          className="font-num max-w-[115px] truncate px-2.5 py-2"
+                          title={row.kadarRaw}
+                        >
+                          {row.kadarRaw}
+                        </td>
+                        <td className="font-num whitespace-nowrap px-2.5 py-2 text-right">
+                          {formatPercent(row.kadarPersen, 1)}
+                        </td>
+                        <td className="font-num whitespace-nowrap px-2.5 py-2 text-right">
+                          {row.beratBersih.toLocaleString('id-ID', {
+                            minimumFractionDigits: 3,
+                            maximumFractionDigits: 3,
+                          })}
+                        </td>
+                        <td className="font-num whitespace-nowrap px-2.5 py-2 text-right font-semibold text-[#1A1610]">
+                          {row.estimasiGram24kSetelahSusut.toLocaleString('id-ID', {
+                            minimumFractionDigits: 3,
+                            maximumFractionDigits: 3,
+                          })}
+                        </td>
+                        <td className="font-num whitespace-nowrap px-2.5 py-2 text-right">
+                          {formatRupiah(row.modalPembelian)}
+                        </td>
+                        <td
+                          className={`font-num whitespace-nowrap px-2.5 py-2 text-right ${
+                            row.biayaAdmin > 0 ? 'font-semibold text-[#7F590C]' : 'text-[#A0947D]'
+                          }`}
+                        >
+                          {row.biayaAdmin > 0 ? formatRupiah(row.biayaAdmin) : '-'}
+                        </td>
+                        <td className="font-num whitespace-nowrap bg-[#FDF9EE] px-2.5 py-2 text-right font-medium text-[#6E4D08]">
+                          {formatRupiah(row.modalPlusAdmin)}
+                        </td>
+                        <td className="font-num whitespace-nowrap px-2.5 py-2 text-right text-[#6B5F49]">
+                          {row.biayaMasak > 0 ? formatRupiah(row.biayaMasak) : '-'}
+                        </td>
+                        <td className="font-num whitespace-nowrap px-2.5 py-2 text-right font-semibold text-[#1A1610]">
+                          {formatRupiah(row.modalPlusBiaya)}
+                        </td>
+                        <td className="font-num whitespace-nowrap bg-[#FDF9EE] px-2.5 py-2 text-right font-semibold text-[#1A1610]">
+                          {formatRupiah(row.modalPlusBiayaPlusAdmin)}
+                        </td>
+                        <td className="font-num whitespace-nowrap px-2.5 py-2 text-right">
+                          {formatRupiah(row.estimasiNilaiJual)}
+                        </td>
+                        <td
+                          className={`font-num whitespace-nowrap px-2.5 py-2 text-right font-semibold ${
+                            row.estimasiLaba >= 0 ? 'text-[#16794B]' : 'text-[#B91C1C]'
+                          }`}
+                        >
+                          {row.estimasiLaba >= 0 ? '+' : ''}
+                          {formatRupiah(row.estimasiLaba)}
+                        </td>
+                        <td
+                          className={`font-num whitespace-nowrap px-2.5 py-2 text-right font-semibold ${
+                            row.estimasiLabaSetelahAdmin >= 0
+                              ? 'text-[#16794B]'
+                              : 'text-[#B91C1C]'
+                          }`}
+                        >
+                          {row.estimasiLabaSetelahAdmin >= 0 ? '+' : ''}
+                          {formatRupiah(row.estimasiLabaSetelahAdmin)}
+                        </td>
+                        {onOpenModal && (
+                          <td className="whitespace-nowrap px-2.5 py-2 text-right">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onOpenModal({ type: 'edit_rekapan', itemId: row.purchaseId })
+                              }
+                              aria-label={`Edit data pembelian ${row.kode}`}
+                              title="Edit data sumber di 1. Rekapan Pembelian"
+                              className="inline-flex items-center gap-1 rounded-md border border-[#DED6C5] bg-[#FAF7F0] px-2 py-1 text-[11px] font-semibold text-[#3C3325] hover:border-[#C99B34] hover:bg-[#FCF6E6] hover:text-[#1A1610]"
+                            >
+                              <Pencil className="h-3 w-3" />
+                              Edit
+                            </button>
+                          </td>
+                        )}
+                      </tr>
+                    );
+                  })}
                 </tbody>
+                <tfoot>
+                  <tr className="border-t-2 border-[#D8CCB2] bg-[#FAF7F0] font-bold text-[#1A1610]">
+                    <td colSpan={7} className="px-2.5 py-2.5">
+                      TOTAL (Termasuk Tembakan · {result.totals.jumlahItem} item)
+                    </td>
+                    <td className="font-num whitespace-nowrap px-2.5 py-2.5 text-right">
+                      {result.totals.totalBeratBersih.toLocaleString('id-ID', {
+                        minimumFractionDigits: 3,
+                        maximumFractionDigits: 3,
+                      })}
+                    </td>
+                    <td className="font-num whitespace-nowrap px-2.5 py-2.5 text-right">
+                      {result.totals.totalEstimasiGram24k.toLocaleString('id-ID', {
+                        minimumFractionDigits: 3,
+                        maximumFractionDigits: 3,
+                      })}
+                    </td>
+                    <td className="font-num whitespace-nowrap px-2.5 py-2.5 text-right">
+                      {formatRupiah(result.totals.totalModalPembelian)}
+                    </td>
+                    <td className="font-num whitespace-nowrap px-2.5 py-2.5 text-right text-[#7F590C]">
+                      {formatRupiah(result.totals.totalBiayaAdmin)}
+                    </td>
+                    <td className="font-num whitespace-nowrap bg-[#FDF6E3] px-2.5 py-2.5 text-right text-[#6E4D08]">
+                      {formatRupiah(result.totals.totalModalPlusAdmin)}
+                    </td>
+                    <td className="font-num whitespace-nowrap px-2.5 py-2.5 text-right">
+                      {formatRupiah(result.totals.totalBiayaMasak)}
+                    </td>
+                    <td className="font-num whitespace-nowrap px-2.5 py-2.5 text-right">
+                      {formatRupiah(result.totals.totalModalPlusBiaya)}
+                    </td>
+                    <td className="font-num whitespace-nowrap bg-[#FDF6E3] px-2.5 py-2.5 text-right text-[#1A1610]">
+                      {formatRupiah(result.totals.totalModalPlusBiayaPlusAdmin)}
+                    </td>
+                    <td className="font-num whitespace-nowrap px-2.5 py-2.5 text-right">
+                      {formatRupiah(result.totals.totalEstimasiNilaiJual)}
+                    </td>
+                    <td
+                      className={`font-num whitespace-nowrap px-2.5 py-2.5 text-right ${
+                        result.totals.totalEstimasiLaba >= 0 ? 'text-[#16794B]' : 'text-[#B91C1C]'
+                      }`}
+                    >
+                      {result.totals.totalEstimasiLaba >= 0 ? '+' : ''}
+                      {formatRupiah(result.totals.totalEstimasiLaba)}
+                    </td>
+                    <td
+                      className={`font-num whitespace-nowrap px-2.5 py-2.5 text-right ${
+                        result.totals.totalEstimasiLabaSetelahAdmin >= 0
+                          ? 'text-[#16794B]'
+                          : 'text-[#B91C1C]'
+                      }`}
+                    >
+                      {result.totals.totalEstimasiLabaSetelahAdmin >= 0 ? '+' : ''}
+                      {formatRupiah(result.totals.totalEstimasiLabaSetelahAdmin)}
+                    </td>
+                    {onOpenModal && <td className="px-2.5 py-2.5" />}
+                  </tr>
+                  <tr className="border-t border-[#E6D6AE] bg-[#FDF6E3] font-bold text-[#6E4D08]">
+                    <td colSpan={7} className="px-2.5 py-2.5">
+                      TOTAL TANPA TEMBAKAN ({result.totalsTanpaTembakan.jumlahItem} item)
+                    </td>
+                    <td className="font-num whitespace-nowrap px-2.5 py-2.5 text-right">
+                      {result.totalsTanpaTembakan.totalBeratBersih.toLocaleString('id-ID', {
+                        minimumFractionDigits: 3,
+                        maximumFractionDigits: 3,
+                      })}
+                    </td>
+                    <td className="font-num whitespace-nowrap px-2.5 py-2.5 text-right">
+                      {result.totalsTanpaTembakan.totalEstimasiGram24k.toLocaleString('id-ID', {
+                        minimumFractionDigits: 3,
+                        maximumFractionDigits: 3,
+                      })}
+                    </td>
+                    <td className="font-num whitespace-nowrap px-2.5 py-2.5 text-right">
+                      {formatRupiah(result.totalsTanpaTembakan.totalModalPembelian)}
+                    </td>
+                    <td className="font-num whitespace-nowrap px-2.5 py-2.5 text-right text-[#7F590C]">
+                      {formatRupiah(result.totalsTanpaTembakan.totalBiayaAdmin)}
+                    </td>
+                    <td className="font-num whitespace-nowrap px-2.5 py-2.5 text-right">
+                      {formatRupiah(result.totalsTanpaTembakan.totalModalPlusAdmin)}
+                    </td>
+                    <td className="font-num whitespace-nowrap px-2.5 py-2.5 text-right">
+                      {formatRupiah(result.totalsTanpaTembakan.totalBiayaMasak)}
+                    </td>
+                    <td className="font-num whitespace-nowrap px-2.5 py-2.5 text-right text-[#1A1610]">
+                      {formatRupiah(result.totalsTanpaTembakan.totalModalPlusBiaya)}
+                    </td>
+                    <td className="font-num whitespace-nowrap px-2.5 py-2.5 text-right text-[#1A1610]">
+                      {formatRupiah(result.totalsTanpaTembakan.totalModalPlusBiayaPlusAdmin)}
+                    </td>
+                    <td className="font-num whitespace-nowrap px-2.5 py-2.5 text-right">
+                      {formatRupiah(result.totalsTanpaTembakan.totalEstimasiNilaiJual)}
+                    </td>
+                    <td
+                      className={`font-num whitespace-nowrap px-2.5 py-2.5 text-right ${
+                        result.totalsTanpaTembakan.totalEstimasiLaba >= 0
+                          ? 'text-[#16794B]'
+                          : 'text-[#B91C1C]'
+                      }`}
+                    >
+                      {result.totalsTanpaTembakan.totalEstimasiLaba >= 0 ? '+' : ''}
+                      {formatRupiah(result.totalsTanpaTembakan.totalEstimasiLaba)}
+                    </td>
+                    <td
+                      className={`font-num whitespace-nowrap px-2.5 py-2.5 text-right ${
+                        result.totalsTanpaTembakan.totalEstimasiLabaSetelahAdmin >= 0
+                          ? 'text-[#16794B]'
+                          : 'text-[#B91C1C]'
+                      }`}
+                    >
+                      {result.totalsTanpaTembakan.totalEstimasiLabaSetelahAdmin >= 0 ? '+' : ''}
+                      {formatRupiah(result.totalsTanpaTembakan.totalEstimasiLabaSetelahAdmin)}
+                    </td>
+                    {onOpenModal && <td className="px-2.5 py-2.5" />}
+                  </tr>
+                  {result.totalsTembakan.jumlahItem > 0 && (
+                    <tr className="border-t border-[#EFE8DA] bg-[#FFFDF8] text-[11px] font-semibold text-[#6B5F49]">
+                      <td colSpan={7} className="px-2.5 py-2">
+                        Selisih Khusus TEMBAKAN ({result.totalsTembakan.jumlahItem} item)
+                      </td>
+                      <td className="font-num whitespace-nowrap px-2.5 py-2 text-right">
+                        {result.totalsTembakan.totalBeratBersih.toLocaleString('id-ID', {
+                          minimumFractionDigits: 3,
+                          maximumFractionDigits: 3,
+                        })}
+                      </td>
+                      <td className="font-num whitespace-nowrap px-2.5 py-2 text-right">
+                        {result.totalsTembakan.totalEstimasiGram24k.toLocaleString('id-ID', {
+                          minimumFractionDigits: 3,
+                          maximumFractionDigits: 3,
+                        })}
+                      </td>
+                      <td className="font-num whitespace-nowrap px-2.5 py-2 text-right">
+                        {formatRupiah(result.totalsTembakan.totalModalPembelian)}
+                      </td>
+                      <td className="font-num whitespace-nowrap px-2.5 py-2 text-right">
+                        {result.totalsTembakan.totalBiayaAdmin > 0
+                          ? formatRupiah(result.totalsTembakan.totalBiayaAdmin)
+                          : '-'}
+                      </td>
+                      <td className="font-num whitespace-nowrap px-2.5 py-2 text-right">
+                        {formatRupiah(result.totalsTembakan.totalModalPlusAdmin)}
+                      </td>
+                      <td className="font-num whitespace-nowrap px-2.5 py-2 text-right">
+                        {formatRupiah(result.totalsTembakan.totalBiayaMasak)}
+                      </td>
+                      <td className="font-num whitespace-nowrap px-2.5 py-2 text-right">
+                        {formatRupiah(result.totalsTembakan.totalModalPlusBiaya)}
+                      </td>
+                      <td className="font-num whitespace-nowrap px-2.5 py-2 text-right">
+                        {formatRupiah(result.totalsTembakan.totalModalPlusBiayaPlusAdmin)}
+                      </td>
+                      <td className="font-num whitespace-nowrap px-2.5 py-2 text-right">
+                        {formatRupiah(result.totalsTembakan.totalEstimasiNilaiJual)}
+                      </td>
+                      <td className="font-num whitespace-nowrap px-2.5 py-2 text-right">
+                        {result.totalsTembakan.totalEstimasiLaba >= 0 ? '+' : ''}
+                        {formatRupiah(result.totalsTembakan.totalEstimasiLaba)}
+                      </td>
+                      <td className="font-num whitespace-nowrap px-2.5 py-2 text-right">
+                        {result.totalsTembakan.totalEstimasiLabaSetelahAdmin >= 0 ? '+' : ''}
+                        {formatRupiah(result.totalsTembakan.totalEstimasiLabaSetelahAdmin)}
+                      </td>
+                      {onOpenModal && <td className="px-2.5 py-2" />}
+                    </tr>
+                  )}
+                </tfoot>
               </table>
             </div>
           )}
 
-          <PaginationBar
-            page={f.page}
-            totalPages={totalPages}
-            totalRows={result.items.length}
-            onPageChange={f.setPage}
-          />
-        </section>
+          <RowCountBar totalRows={result.items.length} />
+        </ExpandableRincianSection>
       </ScrollReveal>
     </div>
   );
@@ -1097,17 +1540,52 @@ export function AsumsiMasakView({
 
 export function CatatanMasakView({
   entries,
+  purchases = [],
   onOpenModal,
   onDeleteEntry,
   onImportCSV,
 }: {
   entries: CatatanMasak[];
+  purchases?: GoldPurchase[];
   onOpenModal: (req: ModalRequest) => void;
   onDeleteEntry: (id: string) => void;
   onImportCSV?: (file: File) => void;
 }) {
   const f = useSheetFilter();
-  const filtered = useMemo(
+  const [paymentFilter, setPaymentFilter] = useState<PaymentFilterKey>('ALL');
+  const [expanded, setExpanded] = useState(false);
+
+  const adminByBatch = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const p of purchases) {
+      if (isLMPurchaseCategory(p.kategori)) continue;
+      const key = String(p.kodeMasak || '').trim().toUpperCase();
+      if (!key || key === '-') continue;
+      const adm = getPurchaseAdminFee(p);
+      if (adm > 0) map.set(key, (map.get(key) || 0) + adm);
+    }
+    return map;
+  }, [purchases]);
+
+  const batchMethodsByKode = useMemo(() => {
+    const map = new Map<string, Set<'CASH' | 'TRANSFER' | 'CAMPURAN'>>();
+    for (const p of purchases) {
+      if (isLMPurchaseCategory(p.kategori)) continue;
+      const key = String(p.kodeMasak || '').trim();
+      if (!key || key === '-') continue;
+      const m = getPurchasePaymentMethod(p);
+      if (m === 'OTHER') continue;
+      const set = map.get(key) || new Set<'CASH' | 'TRANSFER' | 'CAMPURAN'>();
+      set.add(m);
+      map.set(key, set);
+    }
+    return map;
+  }, [purchases]);
+
+  const getBatchAdmin = (kodeMasak: string) =>
+    adminByBatch.get(String(kodeMasak || '').trim().toUpperCase()) || 0;
+
+  const searchFiltered = useMemo(
     () =>
       filterByDateAndQuery(
         entries,
@@ -1119,14 +1597,55 @@ export function CatatanMasakView({
     [entries, f.applied]
   );
 
-  const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
-  const paged = filtered.slice((f.page - 1) * PAGE_SIZE, f.page * PAGE_SIZE);
+  const catatanPaymentCounts = useMemo(() => {
+    let cash = 0;
+    let transfer = 0;
+    let campuran = 0;
+    for (const c of searchFiltered) {
+      const m = getCatatanPaymentMethod(c, batchMethodsByKode);
+      if (m === 'CASH') cash += 1;
+      else if (m === 'TRANSFER') transfer += 1;
+      else if (m === 'CAMPURAN') campuran += 1;
+    }
+    return { cash, transfer, campuran };
+  }, [searchFiltered, batchMethodsByKode]);
 
-  const totals = {
-    hasil24k: filtered.reduce((s, r) => s + r.beratHasil24k, 0),
-    penjualan: filtered.reduce((s, r) => s + r.totalPenjualan, 0),
-    laba: filtered.reduce((s, r) => s + r.labaBersih, 0),
-  };
+  const filtered = useMemo(
+    () =>
+      paymentFilter === 'ALL'
+        ? searchFiltered
+        : searchFiltered.filter(
+            (c) => getCatatanPaymentMethod(c, batchMethodsByKode) === paymentFilter
+          ),
+    [searchFiltered, batchMethodsByKode, paymentFilter]
+  );
+
+  const totals = useMemo(() => {
+    const modal = filtered.reduce((s, r) => s + r.modalEmas, 0);
+    const biaya = filtered.reduce((s, r) => s + r.biayaMasak, 0);
+    const seenBatches = new Set<string>();
+    let admin = 0;
+    for (const r of filtered) {
+      const k = String(r.kodeMasak || '').trim().toUpperCase();
+      if (k && !seenBatches.has(k)) {
+        seenBatches.add(k);
+        admin += getBatchAdmin(k);
+      }
+    }
+    const penjualan = filtered.reduce((s, r) => s + r.totalPenjualan, 0);
+    const laba = filtered.reduce((s, r) => s + r.labaBersih, 0);
+    return {
+      hasil24k: filtered.reduce((s, r) => s + r.beratHasil24k, 0),
+      modal,
+      biaya,
+      admin,
+      modalPlusBiaya: modal + biaya,
+      modalPlusBiayaPlusAdmin: modal + biaya + admin,
+      penjualan,
+      laba,
+      labaSetelahAdmin: laba - admin,
+    };
+  }, [filtered, adminByBatch]);
 
   const exportCSV = () => {
     const csv = buildCSVContent(
@@ -1139,29 +1658,43 @@ export function CatatanMasakView({
         'SUSUT G',
         'SUSUT %',
         'MODAL EMAS',
+        'ADMIN BANK (BATCH)',
+        'MODAL + ADMIN',
         'BIAYA MASAK',
+        'MODAL + BIAYA',
+        'MODAL + BIAYA + ADMIN',
         'HARGA JUAL/G',
         'TOTAL PENJUALAN',
         'LABA BERSIH',
+        'LABA STLH ADMIN',
         'PEMBELI',
         'KETERANGAN',
       ],
-      filtered.map((c) => [
-        c.no,
-        formatDateID(c.tanggal),
-        c.kodeMasak,
-        c.beratMasuk,
-        c.beratHasil24k,
-        c.susutGram,
-        c.susutPersen.toFixed(2),
-        c.modalEmas,
-        c.biayaMasak,
-        c.hargaJualPerGram,
-        c.totalPenjualan,
-        c.labaBersih,
-        c.pembeli,
-        c.keterangan,
-      ])
+      filtered.map((c) => {
+        const adm = getBatchAdmin(c.kodeMasak);
+        const modalPlusBiaya = c.modalEmas + c.biayaMasak;
+        return [
+          c.no,
+          formatDateID(c.tanggal),
+          c.kodeMasak,
+          c.beratMasuk,
+          c.beratHasil24k,
+          c.susutGram,
+          c.susutPersen.toFixed(2),
+          c.modalEmas,
+          adm,
+          c.modalEmas + adm,
+          c.biayaMasak,
+          modalPlusBiaya,
+          modalPlusBiaya + adm,
+          c.hargaJualPerGram,
+          c.totalPenjualan,
+          c.labaBersih,
+          c.labaBersih - adm,
+          c.pembeli,
+          c.keterangan,
+        ];
+      })
     );
     downloadTextFile('catatan-masak-semurni.csv', csv);
   };
@@ -1212,17 +1745,52 @@ export function CatatanMasakView({
         draft={f.draft}
         onChangeDraft={f.setDraft}
         onApply={f.apply}
-        onReset={f.reset}
+        onReset={() => {
+          f.reset();
+          setPaymentFilter('ALL');
+        }}
         onExportCSV={exportCSV}
         onImportCSV={onImportCSV}
         placeholder="Cari tanggal, kode masak, pembeli, keterangan..."
+        paymentFilter={paymentFilter}
+        onChangePaymentFilter={setPaymentFilter}
+        paymentOptions={[
+          { id: 'ALL', label: 'Semua', activeCls: 'bg-[#16120B] text-[#F4D078]' },
+          {
+            id: 'CASH',
+            label: 'Cash',
+            count: catatanPaymentCounts.cash,
+            activeCls: 'bg-[#B88719] text-white',
+          },
+          {
+            id: 'TRANSFER',
+            label: 'Transfer',
+            count: catatanPaymentCounts.transfer,
+            activeCls: 'bg-[#1D4ED8] text-white',
+          },
+          {
+            id: 'CAMPURAN',
+            label: 'Campuran',
+            count: catatanPaymentCounts.campuran,
+            activeCls: 'bg-[#16794B] text-white',
+          },
+        ]}
       />
 
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <div className="rounded-xl border border-[#E6DFD0] bg-white px-4 py-3">
           <p className="text-[11px] font-semibold text-[#7D7058]">Total Hasil Emas 24K</p>
           <p className="font-num mt-0.5 text-[18px] font-semibold text-[#1A1610]">
             {formatGram(totals.hasil24k)}
+          </p>
+        </div>
+        <div className="rounded-xl border border-[#E6DFD0] bg-white px-4 py-3">
+          <p className="text-[11px] font-semibold text-[#7D7058]">Modal + Biaya + Admin</p>
+          <p className="font-num mt-0.5 text-[18px] font-semibold text-[#1A1610]">
+            {formatRupiah(totals.modalPlusBiayaPlusAdmin)}
+          </p>
+          <p className="font-num mt-0.5 text-[11px] text-[#7D7058]">
+            Biasa: {formatRupiah(totals.modalPlusBiaya)} · Admin: {formatRupiah(totals.admin)}
           </p>
         </div>
         <div className="rounded-xl border border-[#E6DFD0] bg-white px-4 py-3">
@@ -1240,13 +1808,20 @@ export function CatatanMasakView({
           >
             {formatRupiah(totals.laba)}
           </p>
+          <p className="font-num mt-0.5 text-[11px] font-semibold text-[#7F590C]">
+            Stlh Admin: {formatRupiah(totals.labaSetelahAdmin)}
+          </p>
         </div>
       </div>
 
-      <section className="overflow-hidden rounded-xl border border-[#E6DFD0] bg-white">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#EFE8DA] px-5 py-3.5">
+      <ExpandableRincianSection expanded={expanded} onClose={() => setExpanded(false)}>
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#EFE8DA] px-5 py-3.5">
           <h2 className="text-[14px] font-bold text-[#1A1610]">Rincian: CATATAN MASAK</h2>
           <div className="flex flex-wrap items-center gap-2">
+            <RincianExpandButton
+              expanded={expanded}
+              onToggle={() => setExpanded((v) => !v)}
+            />
             <button
               type="button"
               onClick={downloadTemplate}
@@ -1282,92 +1857,170 @@ export function CatatanMasakView({
             </MagneticButton>
           </div>
         ) : (
-          <div className="table-scroll overflow-x-auto">
-            <table className="w-full min-w-[1050px] text-[12px]">
-              <thead>
-                <tr className="border-b border-[#E6DFD0] bg-[#FAF7F0] text-left text-[11px] font-bold text-[#5C513D]">
-                  <th className="px-3 py-2.5">NO</th>
-                  <th className="px-3 py-2.5">TANGGAL</th>
-                  <th className="px-3 py-2.5">KODE MASAK</th>
-                  <th className="px-3 py-2.5 text-right">MASUK</th>
-                  <th className="px-3 py-2.5 text-right">HASIL 24K</th>
-                  <th className="px-3 py-2.5 text-right">SUSUT</th>
-                  <th className="px-3 py-2.5 text-right">MODAL</th>
-                  <th className="px-3 py-2.5 text-right">BIAYA</th>
-                  <th className="px-3 py-2.5 text-right">PENJUALAN</th>
-                  <th className="px-3 py-2.5 text-right">LABA</th>
-                  <th className="px-3 py-2.5">PEMBELI</th>
-                  <th className="px-3 py-2.5 text-right">AKSI</th>
+          <div
+            className={`table-scroll overflow-auto ${
+              expanded ? 'min-h-0 flex-1' : 'max-h-[68vh]'
+            }`}
+          >
+            <table className="w-full min-w-[1440px] text-[11.5px]">
+              <thead className="sticky top-0 z-10 shadow-[0_1px_0_0_#E6DFD0]">
+                <tr className="border-b border-[#E6DFD0] bg-[#FAF7F0] text-left text-[10.5px] font-bold text-[#5C513D]">
+                  <th className="px-2.5 py-2.5">NO</th>
+                  <th className="px-2.5 py-2.5">TANGGAL</th>
+                  <th className="px-2.5 py-2.5">KODE MASAK</th>
+                  <th className="px-2.5 py-2.5 text-right">MASUK</th>
+                  <th className="px-2.5 py-2.5 text-right">HASIL 24K</th>
+                  <th className="px-2.5 py-2.5 text-right">SUSUT</th>
+                  <th className="px-2.5 py-2.5 text-right">MODAL</th>
+                  <th className="px-2.5 py-2.5 text-right text-[#7F590C]">ADMIN</th>
+                  <th className="px-2.5 py-2.5 text-right text-[#7F590C]">MODAL+ADMIN</th>
+                  <th className="px-2.5 py-2.5 text-right">BIAYA</th>
+                  <th className="px-2.5 py-2.5 text-right">MODAL+BIAYA</th>
+                  <th className="px-2.5 py-2.5 text-right text-[#7F590C]">MODAL+BIAYA+ADMIN</th>
+                  <th className="px-2.5 py-2.5 text-right">PENJUALAN</th>
+                  <th className="px-2.5 py-2.5 text-right">LABA</th>
+                  <th className="px-2.5 py-2.5 text-right text-[#7F590C]">LABA STLH ADMIN</th>
+                  <th className="px-2.5 py-2.5">PEMBELI</th>
+                  <th className="px-2.5 py-2.5 text-right">AKSI</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#F2ECE0]">
-                {paged.map((c) => (
-                  <tr key={c.id} className="hover:bg-[#FCF9F2]">
-                    <td className="font-num px-3 py-2.5">{c.no}</td>
-                    <td className="font-num whitespace-nowrap px-3 py-2.5">
-                      {formatDateID(c.tanggal)}
-                    </td>
-                    <td className="font-num px-3 py-2.5 font-bold text-[#7F590C]">
-                      {c.kodeMasak}
-                    </td>
-                    <td className="font-num px-3 py-2.5 text-right">{formatGram(c.beratMasuk)}</td>
-                    <td className="font-num px-3 py-2.5 text-right font-semibold">
-                      {formatGram(c.beratHasil24k)}
-                    </td>
-                    <td className="font-num px-3 py-2.5 text-right text-[#B91C1C]">
-                      {formatGram(c.susutGram, 2)} ({formatPercent(c.susutPersen, 1)})
-                    </td>
-                    <td className="font-num px-3 py-2.5 text-right">{formatRupiah(c.modalEmas)}</td>
-                    <td className="font-num px-3 py-2.5 text-right">
-                      {formatRupiah(c.biayaMasak)}
-                    </td>
-                    <td className="font-num px-3 py-2.5 text-right">
-                      {formatRupiah(c.totalPenjualan)}
-                    </td>
-                    <td
-                      className={`font-num px-3 py-2.5 text-right font-semibold ${
-                        c.labaBersih >= 0 ? 'text-[#16794B]' : 'text-[#B91C1C]'
-                      }`}
-                    >
-                      {formatRupiah(c.labaBersih)}
-                    </td>
-                    <td className="px-3 py-2.5">{c.pembeli || '-'}</td>
-                    <td className="whitespace-nowrap px-3 py-2.5 text-right">
-                      <div className="inline-flex items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={() => onOpenModal({ type: 'edit_catatan', itemId: c.id })}
-                          aria-label={`Edit catatan masak ${c.kodeMasak}`}
-                          title="Edit baris ini"
-                          className="inline-flex items-center gap-1 rounded-md border border-[#DED6C5] bg-[#FAF7F0] px-2 py-1 text-[11px] font-semibold text-[#3C3325] hover:border-[#C99B34] hover:bg-[#FCF6E6] hover:text-[#1A1610]"
-                        >
-                          <Pencil className="h-3 w-3" />
-                          Edit
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onDeleteEntry(c.id)}
-                          aria-label={`Hapus catatan masak ${c.kodeMasak}`}
-                          className="rounded p-1 text-[#A0947D] hover:bg-red-50 hover:text-[#B91C1C]"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
+                {filtered.map((c) => {
+                  const adm = getBatchAdmin(c.kodeMasak);
+                  const modalPlusBiaya = c.modalEmas + c.biayaMasak;
+                  return (
+                    <tr key={c.id} className="hover:bg-[#FCF9F2]">
+                      <td className="font-num px-2.5 py-2.5">{c.no}</td>
+                      <td className="font-num whitespace-nowrap px-2.5 py-2.5">
+                        {formatDateID(c.tanggal)}
+                      </td>
+                      <td className="font-num px-2.5 py-2.5 font-bold text-[#7F590C]">
+                        {c.kodeMasak}
+                      </td>
+                      <td className="font-num whitespace-nowrap px-2.5 py-2.5 text-right">
+                        {formatGram(c.beratMasuk)}
+                      </td>
+                      <td className="font-num whitespace-nowrap px-2.5 py-2.5 text-right font-semibold">
+                        {formatGram(c.beratHasil24k)}
+                      </td>
+                      <td className="font-num whitespace-nowrap px-2.5 py-2.5 text-right text-[#B91C1C]">
+                        {formatGram(c.susutGram, 2)} ({formatPercent(c.susutPersen, 1)})
+                      </td>
+                      <td className="font-num whitespace-nowrap px-2.5 py-2.5 text-right">
+                        {formatRupiah(c.modalEmas)}
+                      </td>
+                      <td
+                        className={`font-num whitespace-nowrap px-2.5 py-2.5 text-right ${
+                          adm > 0 ? 'font-semibold text-[#7F590C]' : 'text-[#A0947D]'
+                        }`}
+                      >
+                        {adm > 0 ? formatRupiah(adm) : '-'}
+                      </td>
+                      <td className="font-num whitespace-nowrap bg-[#FDF9EE] px-2.5 py-2.5 text-right font-medium text-[#6E4D08]">
+                        {formatRupiah(c.modalEmas + adm)}
+                      </td>
+                      <td className="font-num whitespace-nowrap px-2.5 py-2.5 text-right">
+                        {formatRupiah(c.biayaMasak)}
+                      </td>
+                      <td className="font-num whitespace-nowrap px-2.5 py-2.5 text-right font-semibold">
+                        {formatRupiah(modalPlusBiaya)}
+                      </td>
+                      <td className="font-num whitespace-nowrap bg-[#FDF9EE] px-2.5 py-2.5 text-right font-semibold text-[#1A1610]">
+                        {formatRupiah(modalPlusBiaya + adm)}
+                      </td>
+                      <td className="font-num whitespace-nowrap px-2.5 py-2.5 text-right">
+                        {formatRupiah(c.totalPenjualan)}
+                      </td>
+                      <td
+                        className={`font-num whitespace-nowrap px-2.5 py-2.5 text-right font-semibold ${
+                          c.labaBersih >= 0 ? 'text-[#16794B]' : 'text-[#B91C1C]'
+                        }`}
+                      >
+                        {formatRupiah(c.labaBersih)}
+                      </td>
+                      <td
+                        className={`font-num whitespace-nowrap px-2.5 py-2.5 text-right font-semibold ${
+                          c.labaBersih - adm >= 0 ? 'text-[#16794B]' : 'text-[#B91C1C]'
+                        }`}
+                      >
+                        {formatRupiah(c.labaBersih - adm)}
+                      </td>
+                      <td className="px-2.5 py-2.5">{c.pembeli || '-'}</td>
+                      <td className="whitespace-nowrap px-2.5 py-2.5 text-right">
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => onOpenModal({ type: 'edit_catatan', itemId: c.id })}
+                            aria-label={`Edit catatan masak ${c.kodeMasak}`}
+                            title="Edit baris ini"
+                            className="inline-flex items-center gap-1 rounded-md border border-[#DED6C5] bg-[#FAF7F0] px-2 py-1 text-[11px] font-semibold text-[#3C3325] hover:border-[#C99B34] hover:bg-[#FCF6E6] hover:text-[#1A1610]"
+                          >
+                            <Pencil className="h-3 w-3" />
+                            Edit
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onDeleteEntry(c.id)}
+                            aria-label={`Hapus catatan masak ${c.kodeMasak}`}
+                            className="rounded p-1 text-[#A0947D] hover:bg-red-50 hover:text-[#B91C1C]"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
+              <tfoot>
+                <tr className="border-t-2 border-[#D8CCB2] bg-[#FAF7F0] font-bold text-[#1A1610]">
+                  <td colSpan={6} className="px-2.5 py-2.5">
+                    TOTAL ({filtered.length} batch)
+                  </td>
+                  <td className="font-num whitespace-nowrap px-2.5 py-2.5 text-right">
+                    {formatRupiah(totals.modal)}
+                  </td>
+                  <td className="font-num whitespace-nowrap px-2.5 py-2.5 text-right text-[#7F590C]">
+                    {formatRupiah(totals.admin)}
+                  </td>
+                  <td className="font-num whitespace-nowrap bg-[#FDF6E3] px-2.5 py-2.5 text-right text-[#6E4D08]">
+                    {formatRupiah(totals.modal + totals.admin)}
+                  </td>
+                  <td className="font-num whitespace-nowrap px-2.5 py-2.5 text-right">
+                    {formatRupiah(totals.biaya)}
+                  </td>
+                  <td className="font-num whitespace-nowrap px-2.5 py-2.5 text-right">
+                    {formatRupiah(totals.modalPlusBiaya)}
+                  </td>
+                  <td className="font-num whitespace-nowrap bg-[#FDF6E3] px-2.5 py-2.5 text-right text-[#1A1610]">
+                    {formatRupiah(totals.modalPlusBiayaPlusAdmin)}
+                  </td>
+                  <td className="font-num whitespace-nowrap px-2.5 py-2.5 text-right">
+                    {formatRupiah(totals.penjualan)}
+                  </td>
+                  <td
+                    className={`font-num whitespace-nowrap px-2.5 py-2.5 text-right ${
+                      totals.laba >= 0 ? 'text-[#16794B]' : 'text-[#B91C1C]'
+                    }`}
+                  >
+                    {formatRupiah(totals.laba)}
+                  </td>
+                  <td
+                    className={`font-num whitespace-nowrap px-2.5 py-2.5 text-right ${
+                      totals.labaSetelahAdmin >= 0 ? 'text-[#16794B]' : 'text-[#B91C1C]'
+                    }`}
+                  >
+                    {formatRupiah(totals.labaSetelahAdmin)}
+                  </td>
+                  <td colSpan={2} />
+                </tr>
+              </tfoot>
             </table>
           </div>
         )}
 
-        <PaginationBar
-          page={f.page}
-          totalPages={totalPages}
-          totalRows={filtered.length}
-          onPageChange={f.setPage}
-        />
-      </section>
+        <RowCountBar totalRows={filtered.length} />
+      </ExpandableRincianSection>
     </div>
   );
 }
@@ -1376,21 +2029,106 @@ export function CatatanMasakView({
    SHEET 4 & 5: STOCK LM & STOCK SILVER KING
    ========================================================================= */
 
+function InlineStockCell({
+  displayValue,
+  rawEditValue,
+  align = 'left',
+  placeholder = '-',
+  numeric = false,
+  className = '',
+  onCommit,
+}: {
+  displayValue: string;
+  rawEditValue: string;
+  align?: 'left' | 'right';
+  placeholder?: string;
+  numeric?: boolean;
+  className?: string;
+  onCommit: (nextVal: string) => void;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(rawEditValue);
+
+  const startEdit = () => {
+    setDraft(rawEditValue);
+    setEditing(true);
+  };
+
+  const commit = () => {
+    setEditing(false);
+    if (draft.trim() !== rawEditValue.trim()) {
+      onCommit(draft);
+    }
+  };
+
+  if (editing) {
+    return (
+      <input
+        type={numeric ? 'number' : 'text'}
+        min={numeric ? '0' : undefined}
+        autoFocus
+        value={draft}
+        placeholder={placeholder}
+        onClick={(e) => e.stopPropagation()}
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={commit}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') {
+            e.currentTarget.blur();
+          } else if (e.key === 'Escape') {
+            setDraft(rawEditValue);
+            setEditing(false);
+          }
+        }}
+        className={`h-7 w-full min-w-[82px] rounded border border-[#C99B34] bg-white px-1.5 text-[11.5px] text-[#1A1610] outline-none ring-2 ring-[#C99B34]/20 ${
+          align === 'right' ? 'font-num text-right' : 'text-left'
+        } ${className}`}
+      />
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={(e) => {
+        e.stopPropagation();
+        startEdit();
+      }}
+      title="Klik untuk mengedit langsung"
+      className={`group inline-flex min-h-[26px] w-full items-center rounded border border-transparent px-1.5 py-0.5 text-[11.5px] transition hover:border-[#D9C79E] hover:bg-[#FFFDF5] ${
+        align === 'right' ? 'font-num justify-end text-right' : 'justify-start text-left'
+      } ${className}`}
+    >
+      <span className={displayValue ? '' : 'text-[#A0947D]'}>{displayValue || placeholder}</span>
+    </button>
+  );
+}
+
 export function StockView({
   kind,
   items,
+  purchases = [],
   onOpenModal,
+  onUpdateItem,
   onDeleteItem,
   onImportCSV,
 }: {
   kind: StockKind;
   items: StockItem[];
+  purchases?: GoldPurchase[];
   onOpenModal: (req: ModalRequest) => void;
+  onUpdateItem?: (item: StockItem) => void;
   onDeleteItem: (id: string) => void;
   onImportCSV?: (file: File) => void;
 }) {
+  const handleInlineEdit = (item: StockItem, field: EditableStockField, rawValue: string) => {
+    if (!onUpdateItem) return;
+    onUpdateItem(applyInlineStockFieldUpdate(item, field, rawValue));
+  };
   const f = useSheetFilter();
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'TERSEDIA' | 'TERJUAL'>('ALL');
+  const [paymentFilter, setPaymentFilter] = useState<PaymentFilterKey>('ALL');
+  const [expanded, setExpanded] = useState(false);
   const label = kind === 'LM' ? 'STOCK LM' : 'STOCK SILVER KING';
   const buyType = kind === 'LM' ? 'buy_lm' : 'buy_silver';
   const editType = kind === 'LM' ? 'edit_lm' : 'edit_silver';
@@ -1398,7 +2136,81 @@ export function StockView({
 
   const summary = useMemo(() => computeStockSummary(items), [items]);
 
-  const filtered = useMemo(() => {
+  const adminByStockId = useMemo(() => {
+    const map = new Map<string, number>();
+    if (purchases.length === 0) return map;
+    const byId = new Map<string, GoldPurchase>();
+    for (const p of purchases) byId.set(p.id, p);
+    const usedPurchaseIds = new Set<string>();
+    const isLMPurchase = (p: GoldPurchase) => isLMPurchaseCategory(p.kategori);
+    const normKode = (s: string) => String(s || '').trim().toUpperCase().replace(/\s+/g, '');
+
+    // Pass 1: exact sourcePurchaseId links
+    for (const item of items) {
+      if (!item.sourcePurchaseId) continue;
+      const matched = byId.get(item.sourcePurchaseId);
+      if (matched) {
+        usedPurchaseIds.add(matched.id);
+        const adm = getPurchaseAdminFee(matched);
+        if (adm > 0) map.set(item.id, adm);
+      }
+    }
+
+    if (kind === 'LM') {
+      // Pass 2: exact LM kode + tanggal + nominal match
+      for (const item of items) {
+        if (item.sourcePurchaseId && byId.has(item.sourcePurchaseId)) continue;
+        const iKode = normKode(item.kode);
+        const matched = purchases.find(
+          (p) =>
+            !usedPurchaseIds.has(p.id) &&
+            isLMPurchase(p) &&
+            normKode(p.kode) === iKode &&
+            p.tanggal === item.tanggalBeli &&
+            Math.round(p.nominal) === Math.round(item.nominalBeli)
+        );
+        if (matched) {
+          usedPurchaseIds.add(matched.id);
+          const adm = getPurchaseAdminFee(matched);
+          if (adm > 0) map.set(item.id, adm);
+        }
+      }
+
+      // Pass 3: tolerant fallback for imported/edited rows (same date + weight/nominal tolerance)
+      for (const item of items) {
+        if (map.has(item.id)) continue;
+        if (item.sourcePurchaseId && byId.has(item.sourcePurchaseId)) continue;
+        const iKode = normKode(item.kode);
+        const matched = purchases.find(
+          (p) =>
+            !usedPurchaseIds.has(p.id) &&
+            isLMPurchase(p) &&
+            p.tanggal === item.tanggalBeli &&
+            ((normKode(p.kode) === iKode &&
+              (Math.abs(p.beratBersih - item.beratGram) < 0.01 ||
+                Math.abs(p.nominal - item.nominalBeli) <= 1000)) ||
+              (Math.abs(p.beratBersih - item.beratGram) < 0.01 &&
+                Math.abs(p.nominal - item.nominalBeli) <= 100))
+        );
+        if (matched) {
+          usedPurchaseIds.add(matched.id);
+          const adm = getPurchaseAdminFee(matched);
+          if (adm > 0) map.set(item.id, adm);
+        }
+      }
+    }
+    return map;
+  }, [items, purchases, kind]);
+
+  const getItemAdmin = (id: string) => adminByStockId.get(id) || 0;
+
+  const purchaseById = useMemo(() => {
+    const map = new Map<string, GoldPurchase>();
+    for (const p of purchases) map.set(p.id, p);
+    return map;
+  }, [purchases]);
+
+  const baseStockFiltered = useMemo(() => {
     const base = filterByDateAndQuery(
       items,
       f.applied,
@@ -1406,13 +2218,65 @@ export function StockView({
       (s) =>
         `${formatDateID(s.tanggalBeli)} ${s.tanggalBeli} ${s.tanggalJual ? `${formatDateID(s.tanggalJual)} ${s.tanggalJual}` : ''} ${s.kode} ${s.brand} ${s.tahunSeri} ${s.kadar} ${s.supplier} ${s.namaPembeli || ''} ${s.metodeBayarJual || ''} ${s.nomorNotaJual || ''} ${s.status} ${s.nominalBeli} ${s.hargaJualPerGram || ''} ${s.nominalJual || ''}`
     );
-    const byStatus =
-      statusFilter === 'ALL' ? base : base.filter((s) => s.status === statusFilter);
-    return byStatus.sort((a, b) => a.status.localeCompare(b.status) || b.no - a.no);
+    return statusFilter === 'ALL' ? base : base.filter((s) => s.status === statusFilter);
   }, [items, f.applied, statusFilter]);
 
-  const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
-  const paged = filtered.slice((f.page - 1) * PAGE_SIZE, f.page * PAGE_SIZE);
+  const stockPaymentCounts = useMemo(() => {
+    let cash = 0;
+    let transfer = 0;
+    let ewallet = 0;
+    let campuran = 0;
+    for (const s of baseStockFiltered) {
+      const m = getStockPaymentMethod(s, purchaseById);
+      if (m === 'CASH') cash += 1;
+      else if (m === 'TRANSFER') transfer += 1;
+      else if (m === 'EWALLET') ewallet += 1;
+      else if (m === 'CAMPURAN') campuran += 1;
+    }
+    return { cash, transfer, ewallet, campuran };
+  }, [baseStockFiltered, purchaseById]);
+
+  const filtered = useMemo(() => {
+    const byPayment =
+      paymentFilter === 'ALL'
+        ? baseStockFiltered
+        : baseStockFiltered.filter(
+            (s) => getStockPaymentMethod(s, purchaseById) === paymentFilter
+          );
+    return [...byPayment].sort((a, b) => a.status.localeCompare(b.status) || b.no - a.no);
+  }, [baseStockFiltered, purchaseById, paymentFilter]);
+
+  const filteredAdminTotals = useMemo(() => {
+    const modal = filtered.reduce((s, r) => s + r.nominalBeli, 0);
+    const admin = filtered.reduce((s, r) => s + getItemAdmin(r.id), 0);
+    const totalJual = filtered.reduce((s, r) => s + (r.nominalJual || 0), 0);
+    const laba = filtered.reduce((s, r) => s + (r.laba || 0), 0);
+    const soldAdmin = filtered
+      .filter((r) => r.status === 'TERJUAL')
+      .reduce((s, r) => s + getItemAdmin(r.id), 0);
+    return {
+      modal,
+      admin,
+      modalPlusAdmin: modal + admin,
+      totalJual,
+      laba,
+      soldAdmin,
+      labaSetelahAdmin: laba - soldAdmin,
+    };
+  }, [filtered, adminByStockId]);
+
+  const allAdminBreakdown = useMemo(() => {
+    let total = 0;
+    let aktif = 0;
+    let terjual = 0;
+    for (const r of items) {
+      const adm = getItemAdmin(r.id);
+      total += adm;
+      if (r.status === 'TERSEDIA') aktif += adm;
+      else terjual += adm;
+    }
+    return { total, aktif, terjual };
+  }, [items, adminByStockId]);
 
   const exportCSV = () => {
     const csv = buildCSVContent(
@@ -1426,6 +2290,8 @@ export function StockView({
         'KADAR',
         'HARGA BELI/G',
         'NOMINAL BELI',
+        'ADMIN BANK',
+        'NOMINAL + ADMIN',
         'SUPPLIER',
         'STATUS',
         'TANGGAL JUAL',
@@ -1433,29 +2299,36 @@ export function StockView({
         'NOMINAL JUAL',
         'PEMBELI',
         'LABA',
+        'LABA STLH ADMIN',
         'METODE BAYAR',
         'NOMOR NOTA',
       ],
-      filtered.map((s) => [
-        s.no,
-        formatDateID(s.tanggalBeli),
-        s.kode,
-        s.brand,
-        s.tahunSeri,
-        s.beratGram,
-        s.kadar,
-        s.hargaBeliPerGram,
-        s.nominalBeli,
-        s.supplier,
-        s.status,
-        s.tanggalJual ? formatDateID(s.tanggalJual) : '',
-        s.hargaJualPerGram ?? '',
-        s.nominalJual ?? '',
-        s.namaPembeli ?? '',
-        s.laba ?? '',
-        s.metodeBayarJual ?? '',
-        s.nomorNotaJual ?? '',
-      ])
+      filtered.map((s) => {
+        const adm = getItemAdmin(s.id);
+        return [
+          s.no,
+          formatDateID(s.tanggalBeli),
+          s.kode,
+          s.brand,
+          s.tahunSeri,
+          s.beratGram,
+          s.kadar,
+          s.hargaBeliPerGram,
+          s.nominalBeli,
+          adm,
+          s.nominalBeli + adm,
+          s.supplier,
+          s.status,
+          s.tanggalJual ? formatDateID(s.tanggalJual) : '',
+          s.hargaJualPerGram ?? '',
+          s.nominalJual ?? '',
+          s.namaPembeli ?? '',
+          s.laba ?? '',
+          s.laba !== undefined ? s.laba - adm : '',
+          s.metodeBayarJual ?? '',
+          s.nomorNotaJual ?? '',
+        ];
+      })
     );
     downloadTextFile(`${kind === 'LM' ? 'stock-lm' : 'stock-silver-king'}-semurni.csv`, csv);
   };
@@ -1515,21 +2388,58 @@ export function StockView({
         draft={f.draft}
         onChangeDraft={f.setDraft}
         onApply={f.apply}
-        onReset={f.reset}
+        onReset={() => {
+          f.reset();
+          setStatusFilter('ALL');
+          setPaymentFilter('ALL');
+        }}
         onExportCSV={exportCSV}
         onImportCSV={onImportCSV}
         placeholder="Cari tanggal, kode, no. nota, brand, supplier, pembeli, metode bayar..."
+        paymentFilter={paymentFilter}
+        onChangePaymentFilter={setPaymentFilter}
+        paymentOptions={[
+          { id: 'ALL', label: 'Semua', activeCls: 'bg-[#16120B] text-[#F4D078]' },
+          {
+            id: 'CASH',
+            label: 'Cash',
+            count: stockPaymentCounts.cash,
+            activeCls: 'bg-[#B88719] text-white',
+          },
+          {
+            id: 'TRANSFER',
+            label: 'Transfer',
+            count: stockPaymentCounts.transfer,
+            activeCls: 'bg-[#1D4ED8] text-white',
+          },
+          {
+            id: 'EWALLET',
+            label: 'QRIS/E-Wallet',
+            count: stockPaymentCounts.ewallet,
+            activeCls: 'bg-[#7C3AED] text-white',
+          },
+          {
+            id: 'CAMPURAN',
+            label: 'Campuran',
+            count: stockPaymentCounts.campuran,
+            activeCls: 'bg-[#16794B] text-white',
+          },
+        ]}
       />
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
         <div className="rounded-xl border border-[#2C2314] bg-[#16120B] px-4 py-3.5 text-[#FCF6E6]">
           <p className="text-[11px] font-semibold text-[#D8C59B]">
-            Modal Semua Pembelian {kind === 'LM' ? 'LM' : 'Silver'}
+            Total Modal + Biaya + Admin {kind === 'LM' ? 'LM' : 'Silver'}
           </p>
           <p className="font-num mt-0.5 text-[21px] font-semibold text-white">
-            {formatRupiah(summary.totalModalPembelian)}
+            {formatRupiah(summary.totalModalPembelian + allAdminBreakdown.total)}
           </p>
-          <p className="font-num text-[11px] text-[#BFB397]">
+          <p className="font-num mt-0.5 text-[11px] font-semibold text-[#F4D078]">
+            Modal: {formatRupiah(summary.totalModalPembelian)} · Biaya: Rp 0 · Admin:{' '}
+            {formatRupiah(allAdminBreakdown.total)}
+          </p>
+          <p className="font-num mt-0.5 text-[11px] text-[#BFB397]">
             {summary.totalPcs} item · {formatGram(summary.totalGram, 2)} (aktif + terjual)
           </p>
         </div>
@@ -1561,6 +2471,15 @@ export function StockView({
               ? `Margin ${formatPercent((summary.realisasiLaba / summary.modalTerjual) * 100, 1)} dari modal terjual`
               : 'Selisih jual terhadap modal terjual'}
           </p>
+          {summary.terjualPcs > 0 && (
+            <p className="font-num mt-0.5 text-[11px] font-semibold text-[#7F590C]">
+              Stlh Admin: {summary.realisasiLaba - allAdminBreakdown.terjual >= 0 ? '+' : ''}
+              {formatRupiah(summary.realisasiLaba - allAdminBreakdown.terjual)}
+              {allAdminBreakdown.terjual > 0
+                ? ` (Admin: ${formatRupiah(allAdminBreakdown.terjual)})`
+                : ''}
+            </p>
+          )}
         </div>
         <div className="rounded-xl border border-[#E6DFD0] bg-white px-4 py-3.5">
           <p className="text-[11px] font-semibold text-[#7D7058]">Stok Tersedia</p>
@@ -1570,25 +2489,33 @@ export function StockView({
           <p className="font-num text-[11px] text-[#7D7058]">{summary.tersediaPcs} item aktif</p>
         </div>
         <div className="rounded-xl border border-[#E6DFD0] bg-white px-4 py-3.5">
-          <p className="text-[11px] font-semibold text-[#7D7058]">Modal Aktif (Tersedia)</p>
-          <p className="font-num mt-0.5 text-[19px] font-semibold text-[#1A1610]">
-            {formatRupiah(summary.modalAktif)}
+          <p className="text-[11px] font-semibold text-[#7D7058]">
+            Modal Aktif + Admin (Tersedia)
           </p>
-          <p className="text-[11px] text-[#7D7058]">Nilai perolehan belum terjual</p>
-        </div>
-        <div className="rounded-xl border border-[#E6DFD0] bg-white px-4 py-3.5">
-          <p className="text-[11px] font-semibold text-[#7D7058]">Modal Terjual (HPP)</p>
-          <p className="font-num mt-0.5 text-[19px] font-semibold text-[#5C513D]">
-            {formatRupiah(summary.modalTerjual)}
+          <p className="font-num mt-0.5 text-[19px] font-semibold text-[#1A1610]">
+            {formatRupiah(summary.modalAktif + allAdminBreakdown.aktif)}
           </p>
           <p className="font-num text-[11px] text-[#7D7058]">
-            {summary.terjualPcs} dari {summary.totalPcs} item telah terjual
+            Biasa: {formatRupiah(summary.modalAktif)} · Admin:{' '}
+            {formatRupiah(allAdminBreakdown.aktif)}
+          </p>
+        </div>
+        <div className="rounded-xl border border-[#E6DFD0] bg-white px-4 py-3.5">
+          <p className="text-[11px] font-semibold text-[#7D7058]">
+            Modal Terjual (HPP) + Admin
+          </p>
+          <p className="font-num mt-0.5 text-[19px] font-semibold text-[#5C513D]">
+            {formatRupiah(summary.modalTerjual + allAdminBreakdown.terjual)}
+          </p>
+          <p className="font-num text-[11px] text-[#7D7058]">
+            Biasa: {formatRupiah(summary.modalTerjual)} · Admin:{' '}
+            {formatRupiah(allAdminBreakdown.terjual)}
           </p>
         </div>
       </div>
 
-      <section className="overflow-hidden rounded-xl border border-[#E6DFD0] bg-white">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#EFE8DA] px-5 py-3.5">
+      <ExpandableRincianSection expanded={expanded} onClose={() => setExpanded(false)}>
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[#EFE8DA] px-5 py-3.5">
           <div className="flex flex-wrap items-center gap-3">
             <h2 className="text-[14px] font-bold text-[#1A1610]">Rincian: {label}</h2>
             <div className="inline-flex rounded-lg border border-[#E6DFD0] bg-[#FAF7F0] p-0.5 text-[11.5px] font-semibold">
@@ -1598,7 +2525,6 @@ export function StockView({
                   type="button"
                   onClick={() => {
                     setStatusFilter(st);
-                    f.setPage(1);
                   }}
                   className={`rounded-md px-2.5 py-1 transition ${
                     statusFilter === st
@@ -1613,6 +2539,10 @@ export function StockView({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <RincianExpandButton
+              expanded={expanded}
+              onToggle={() => setExpanded((v) => !v)}
+            />
             <button
               type="button"
               onClick={downloadTemplate}
@@ -1655,16 +2585,23 @@ export function StockView({
             </MagneticButton>
           </div>
         ) : (
-          <div className="table-scroll overflow-x-auto">
-            <table className="w-full min-w-[980px] text-[11.5px]">
-              <thead>
+          <div
+            className={`table-scroll overflow-auto ${
+              expanded ? 'min-h-0 flex-1' : 'max-h-[68vh]'
+            }`}
+          >
+            <table className="w-full min-w-[1320px] text-[11.5px]">
+              <thead className="sticky top-0 z-10 shadow-[0_1px_0_0_#E6DFD0]">
                 <tr className="border-b border-[#E6DFD0] bg-[#FAF7F0] text-left text-[10.5px] font-bold text-[#5C513D]">
                   <th className="px-2.5 py-2.5">NO</th>
                   <th className="px-2.5 py-2.5">TGL BELI</th>
-                  <th className="px-2.5 py-2.5">KODE / SERI</th>
+                  <th className="px-2.5 py-2.5">NO. NOTA</th>
+                  <th className="px-2.5 py-2.5">{kind === 'LM' ? 'KODE EMAS' : 'KODE / SERI'}</th>
                   <th className="px-2.5 py-2.5">BRAND</th>
                   <th className="px-2.5 py-2.5 text-right">BERAT</th>
                   <th className="px-2.5 py-2.5 text-right">MODAL</th>
+                  <th className="px-2.5 py-2.5 text-right text-[#7F590C]">ADMIN</th>
+                  <th className="px-2.5 py-2.5 text-right text-[#7F590C]">MODAL + ADMIN</th>
                   <th className="px-2.5 py-2.5 text-right">BELI/G</th>
                   <th className="px-2.5 py-2.5">STATUS</th>
                   <th className="px-2.5 py-2.5 text-right">JUAL/G</th>
@@ -1675,8 +2612,9 @@ export function StockView({
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#F2ECE0]">
-                {paged.map((item) => {
+                {filtered.map((item) => {
                   const isAvailable = item.status === 'TERSEDIA';
+                  const admin = getItemAdmin(item.id);
                   return (
                     <tr
                       key={item.id}
@@ -1698,6 +2636,24 @@ export function StockView({
                       <td className="font-num whitespace-nowrap px-2.5 py-2">
                         {formatDateID(item.tanggalBeli)}
                       </td>
+                      <td
+                        className="whitespace-nowrap px-1.5 py-1.5"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        {onUpdateItem ? (
+                          <InlineStockCell
+                            displayValue={item.nomorNotaJual || ''}
+                            rawEditValue={item.nomorNotaJual || ''}
+                            placeholder="-"
+                            className="font-num text-[#3C3325]"
+                            onCommit={(val) => handleInlineEdit(item, 'nomorNotaJual', val)}
+                          />
+                        ) : (
+                          <span className="font-num px-1 text-[#3C3325]">
+                            {item.nomorNotaJual || '-'}
+                          </span>
+                        )}
+                      </td>
                       <td className="whitespace-nowrap px-2.5 py-2">
                         <span className="font-num block font-semibold leading-tight text-[#1A1610]">
                           {item.kode}
@@ -1706,8 +2662,21 @@ export function StockView({
                           {item.tahunSeri}
                         </span>
                       </td>
-                      <td className="whitespace-nowrap px-2.5 py-2 font-medium text-[#1A1610]">
-                        {item.brand}
+                      <td
+                        className="whitespace-nowrap px-1.5 py-1.5 font-medium text-[#1A1610]"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        {onUpdateItem ? (
+                          <InlineStockCell
+                            displayValue={item.brand}
+                            rawEditValue={item.brand}
+                            placeholder="Brand"
+                            className="font-medium text-[#1A1610]"
+                            onCommit={(val) => handleInlineEdit(item, 'brand', val)}
+                          />
+                        ) : (
+                          item.brand
+                        )}
                       </td>
                       <td className="font-num whitespace-nowrap px-2.5 py-2 text-right font-semibold text-[#1A1610]">
                         {formatGram(item.beratGram, 2)}
@@ -1715,8 +2684,36 @@ export function StockView({
                       <td className="font-num whitespace-nowrap px-2.5 py-2 text-right">
                         {formatRupiah(item.nominalBeli)}
                       </td>
-                      <td className="font-num whitespace-nowrap px-2.5 py-2 text-right text-[#6B5F49]">
-                        {formatRupiah(item.hargaBeliPerGram)}
+                      <td
+                        className={`font-num whitespace-nowrap px-2.5 py-2 text-right ${
+                          admin > 0 ? 'font-semibold text-[#7F590C]' : 'text-[#A0947D]'
+                        }`}
+                      >
+                        {admin > 0 ? formatRupiah(admin) : '-'}
+                      </td>
+                      <td
+                        className={`font-num whitespace-nowrap bg-[#FDF9EE] px-2.5 py-2 text-right font-semibold ${
+                          admin > 0 ? 'text-[#6E4D08]' : 'text-[#1A1610]'
+                        }`}
+                      >
+                        {formatRupiah(item.nominalBeli + admin)}
+                      </td>
+                      <td
+                        className="font-num whitespace-nowrap px-1.5 py-1.5 text-right text-[#6B5F49]"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        {onUpdateItem ? (
+                          <InlineStockCell
+                            displayValue={formatRupiah(item.hargaBeliPerGram)}
+                            rawEditValue={String(item.hargaBeliPerGram || '')}
+                            align="right"
+                            numeric
+                            className="text-[#6B5F49]"
+                            onCommit={(val) => handleInlineEdit(item, 'hargaBeliPerGram', val)}
+                          />
+                        ) : (
+                          formatRupiah(item.hargaBeliPerGram)
+                        )}
                       </td>
                       <td className="whitespace-nowrap px-2.5 py-2 font-bold">
                         {isAvailable ? (
@@ -1725,14 +2722,69 @@ export function StockView({
                           <span className="text-[#7F590C]">TERJUAL</span>
                         )}
                       </td>
-                      <td className="font-num whitespace-nowrap px-2.5 py-2 text-right">
-                        {item.hargaJualPerGram ? formatRupiah(item.hargaJualPerGram) : '-'}
+                      <td
+                        className="font-num whitespace-nowrap px-1.5 py-1.5 text-right"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        {onUpdateItem ? (
+                          <InlineStockCell
+                            displayValue={
+                              item.hargaJualPerGram ? formatRupiah(item.hargaJualPerGram) : ''
+                            }
+                            rawEditValue={
+                              item.hargaJualPerGram ? String(item.hargaJualPerGram) : ''
+                            }
+                            align="right"
+                            numeric
+                            placeholder="-"
+                            onCommit={(val) => handleInlineEdit(item, 'hargaJualPerGram', val)}
+                          />
+                        ) : item.hargaJualPerGram ? (
+                          formatRupiah(item.hargaJualPerGram)
+                        ) : (
+                          '-'
+                        )}
                       </td>
-                      <td className="font-num whitespace-nowrap px-2.5 py-2 text-right font-semibold text-[#1A1610]">
-                        {item.nominalJual ? formatRupiah(item.nominalJual) : '-'}
+                      <td
+                        className="font-num whitespace-nowrap px-1.5 py-1.5 text-right font-semibold text-[#1A1610]"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        {onUpdateItem ? (
+                          <InlineStockCell
+                            displayValue={item.nominalJual ? formatRupiah(item.nominalJual) : ''}
+                            rawEditValue={item.nominalJual ? String(item.nominalJual) : ''}
+                            align="right"
+                            numeric
+                            placeholder="-"
+                            className="font-semibold text-[#1A1610]"
+                            onCommit={(val) => handleInlineEdit(item, 'nominalJual', val)}
+                          />
+                        ) : item.nominalJual ? (
+                          formatRupiah(item.nominalJual)
+                        ) : (
+                          '-'
+                        )}
                       </td>
-                      <td className="whitespace-nowrap px-2.5 py-2">
-                        {item.namaPembeli ? (
+                      <td
+                        className="whitespace-nowrap px-1.5 py-1.5"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        {onUpdateItem ? (
+                          <div>
+                            <InlineStockCell
+                              displayValue={item.namaPembeli || ''}
+                              rawEditValue={item.namaPembeli || ''}
+                              placeholder="-"
+                              className="font-medium text-[#1A1610]"
+                              onCommit={(val) => handleInlineEdit(item, 'namaPembeli', val)}
+                            />
+                            {item.metodeBayarJual && (
+                              <span className="block px-1.5 text-[10px] text-[#7D7058]">
+                                {item.metodeBayarJual}
+                              </span>
+                            )}
+                          </div>
+                        ) : item.namaPembeli ? (
                           <div>
                             <span className="block font-medium text-[#1A1610]">
                               {item.namaPembeli}
@@ -1752,9 +2804,22 @@ export function StockView({
                           (item.laba ?? 0) >= 0 ? 'text-[#16794B]' : 'text-[#B91C1C]'
                         }`}
                       >
-                        {item.laba !== undefined
-                          ? `${item.laba >= 0 ? '+' : ''}${formatRupiah(item.laba)}`
-                          : '-'}
+                        {item.laba !== undefined ? (
+                          <div>
+                            <span>
+                              {item.laba >= 0 ? '+' : ''}
+                              {formatRupiah(item.laba)}
+                            </span>
+                            {admin > 0 && (
+                              <span className="block text-[10px] font-medium text-[#7F590C]">
+                                +adm: {item.laba - admin >= 0 ? '+' : ''}
+                                {formatRupiah(item.laba - admin)}
+                              </span>
+                            )}
+                          </div>
+                        ) : (
+                          '-'
+                        )}
                       </td>
                       <td
                         className="whitespace-nowrap px-2.5 py-2 text-right"
@@ -1810,17 +2875,56 @@ export function StockView({
                   );
                 })}
               </tbody>
+              <tfoot>
+                <tr className="border-t-2 border-[#D8CCB2] bg-[#FAF7F0] font-bold text-[#1A1610]">
+                  <td colSpan={6} className="px-2.5 py-2.5">
+                    TOTAL ({filtered.length} item)
+                  </td>
+                  <td className="font-num whitespace-nowrap px-2.5 py-2.5 text-right">
+                    {formatRupiah(filteredAdminTotals.modal)}
+                  </td>
+                  <td className="font-num whitespace-nowrap px-2.5 py-2.5 text-right text-[#7F590C]">
+                    {formatRupiah(filteredAdminTotals.admin)}
+                  </td>
+                  <td className="font-num whitespace-nowrap bg-[#FDF6E3] px-2.5 py-2.5 text-right text-[#6E4D08]">
+                    {formatRupiah(filteredAdminTotals.modalPlusAdmin)}
+                  </td>
+                  <td colSpan={3} />
+                  <td className="font-num whitespace-nowrap px-2.5 py-2.5 text-right">
+                    {formatRupiah(filteredAdminTotals.totalJual)}
+                  </td>
+                  <td />
+                  <td
+                    className={`font-num whitespace-nowrap px-2.5 py-2.5 text-right ${
+                      filteredAdminTotals.laba >= 0 ? 'text-[#16794B]' : 'text-[#B91C1C]'
+                    }`}
+                  >
+                    {filteredAdminTotals.laba !== 0 ? (
+                      <div>
+                        <span>
+                          {filteredAdminTotals.laba >= 0 ? '+' : ''}
+                          {formatRupiah(filteredAdminTotals.laba)}
+                        </span>
+                        {filteredAdminTotals.soldAdmin > 0 && (
+                          <span className="block text-[10px] font-medium text-[#7F590C]">
+                            stlh adm: {filteredAdminTotals.labaSetelahAdmin >= 0 ? '+' : ''}
+                            {formatRupiah(filteredAdminTotals.labaSetelahAdmin)}
+                          </span>
+                        )}
+                      </div>
+                    ) : (
+                      '-'
+                    )}
+                  </td>
+                  <td />
+                </tr>
+              </tfoot>
             </table>
           </div>
         )}
 
-        <PaginationBar
-          page={f.page}
-          totalPages={totalPages}
-          totalRows={filtered.length}
-          onPageChange={f.setPage}
-        />
-      </section>
+        <RowCountBar totalRows={filtered.length} />
+      </ExpandableRincianSection>
     </div>
   );
 }
@@ -1843,12 +2947,14 @@ export function ExpenseView({
   onImportCSV?: (file: File) => void;
 }) {
   const f = useSheetFilter();
+  const [paymentFilter, setPaymentFilter] = useState<PaymentFilterKey>('ALL');
+  const [expanded, setExpanded] = useState(false);
   const isCash = target === 'CASH';
   const title = isCash ? 'PENGELUARAN CASH' : 'PENGELUARAN BEKASI';
   const addType = isCash ? 'add_cash' : 'add_bekasi';
   const editType = isCash ? 'edit_cash' : 'edit_bekasi';
 
-  const filtered = useMemo(
+  const searchFiltered = useMemo(
     () =>
       filterByDateAndQuery(
         entries,
@@ -1866,13 +2972,31 @@ export function ExpenseView({
     [entries, f.applied, isCash]
   );
 
-  const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
-  const paged = filtered.slice((f.page - 1) * PAGE_SIZE, f.page * PAGE_SIZE);
+  const expensePaymentCounts = useMemo(() => {
+    let cash = 0;
+    let transfer = 0;
+    let tambahSaldo = 0;
+    for (const e of searchFiltered) {
+      const m = getExpensePaymentMethod(e, target);
+      if (m === 'CASH') cash += 1;
+      else if (m === 'TRANSFER') transfer += 1;
+      else if (m === 'TAMBAH_SALDO') tambahSaldo += 1;
+    }
+    return { cash, transfer, tambahSaldo };
+  }, [searchFiltered, target]);
+
+  const filtered = useMemo(
+    () =>
+      paymentFilter === 'ALL'
+        ? searchFiltered
+        : searchFiltered.filter((e) => getExpensePaymentMethod(e, target) === paymentFilter),
+    [searchFiltered, target, paymentFilter]
+  );
   const cashSum = useMemo(() => computeCashBalanceSummary(entries), [entries]);
   const bekasiSum = useMemo(() => computeBekasiSummary(filtered), [filtered]);
 
   const exportCSV = () => {
-    const csvRows = [...filtered].sort((a, b) => a.no - b.no || a.tanggal.localeCompare(b.tanggal));
+    const csvRows = sortRowsByDateAsc(filtered, (e) => e.tanggal);
     const csv = isCash
       ? buildCSVContent(
           ['NO', 'TANGGAL', 'KODE NOTA', 'TIPE', 'KETERANGAN', 'SUMBER', 'NOMINAL', 'CATATAN'],
@@ -1952,13 +3076,52 @@ export function ExpenseView({
         draft={f.draft}
         onChangeDraft={f.setDraft}
         onApply={f.apply}
-        onReset={f.reset}
+        onReset={() => {
+          f.reset();
+          setPaymentFilter('ALL');
+        }}
         onExportCSV={exportCSV}
         onImportCSV={onImportCSV}
         placeholder={
           isCash
             ? 'Cari tanggal, no. nota, tipe (saldo/keluar), keterangan, catatan...'
             : 'Cari tanggal, no. nota, CASH / TRANSFER, keterangan, banyaknya, harga satuan...'
+        }
+        paymentLabel={isCash ? 'Jenis' : 'Pembayaran'}
+        paymentFilter={paymentFilter}
+        onChangePaymentFilter={setPaymentFilter}
+        paymentOptions={
+          isCash
+            ? [
+                { id: 'ALL', label: 'Semua', activeCls: 'bg-[#16120B] text-[#F4D078]' },
+                {
+                  id: 'CASH',
+                  label: 'Keluar (Cash)',
+                  count: expensePaymentCounts.cash,
+                  activeCls: 'bg-[#B91C1C] text-white',
+                },
+                {
+                  id: 'TAMBAH_SALDO',
+                  label: 'Tambah Saldo',
+                  count: expensePaymentCounts.tambahSaldo,
+                  activeCls: 'bg-[#16794B] text-white',
+                },
+              ]
+            : [
+                { id: 'ALL', label: 'Semua', activeCls: 'bg-[#16120B] text-[#F4D078]' },
+                {
+                  id: 'CASH',
+                  label: 'Cash',
+                  count: expensePaymentCounts.cash,
+                  activeCls: 'bg-[#B88719] text-white',
+                },
+                {
+                  id: 'TRANSFER',
+                  label: 'Transfer',
+                  count: expensePaymentCounts.transfer,
+                  activeCls: 'bg-[#1D4ED8] text-white',
+                },
+              ]
         }
       />
 
@@ -2034,10 +3197,14 @@ export function ExpenseView({
         </div>
       )}
 
-      <section className="overflow-hidden rounded-xl border border-[#E6DFD0] bg-white">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#EFE8DA] px-5 py-3.5">
+      <ExpandableRincianSection expanded={expanded} onClose={() => setExpanded(false)}>
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#EFE8DA] px-5 py-3.5">
           <h2 className="text-[14px] font-bold text-[#1A1610]">Rincian: {title}</h2>
           <div className="flex flex-wrap items-center gap-2">
+            <RincianExpandButton
+              expanded={expanded}
+              onToggle={() => setExpanded((v) => !v)}
+            />
             <button
               type="button"
               onClick={downloadTemplate}
@@ -2095,9 +3262,13 @@ export function ExpenseView({
             </div>
           </div>
         ) : (
-          <div className="table-scroll overflow-x-auto">
+          <div
+            className={`table-scroll overflow-auto ${
+              expanded ? 'min-h-0 flex-1' : 'max-h-[68vh]'
+            }`}
+          >
             <table className={`w-full ${isCash ? 'min-w-[820px]' : 'min-w-[940px]'} text-[12px]`}>
-              <thead>
+              <thead className="sticky top-0 z-10 shadow-[0_1px_0_0_#E6DFD0]">
                 <tr className="border-b border-[#E6DFD0] bg-[#FAF7F0] text-left text-[11px] font-bold text-[#5C513D]">
                   <th className="px-3 py-2.5">NO</th>
                   <th className="px-3 py-2.5">TANGGAL</th>
@@ -2111,7 +3282,7 @@ export function ExpenseView({
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#F2ECE0]">
-                {paged.map((e) => {
+                {filtered.map((e) => {
                   const topUp = isCash && isCashTopUp(e);
                   const bekasiKat = normalizeBekasiCategory(e.kategori);
                   const bekasiBanyaknya =
@@ -2196,13 +3367,8 @@ export function ExpenseView({
           </div>
         )}
 
-        <PaginationBar
-          page={f.page}
-          totalPages={totalPages}
-          totalRows={filtered.length}
-          onPageChange={f.setPage}
-        />
-      </section>
+        <RowCountBar totalRows={filtered.length} />
+      </ExpandableRincianSection>
     </div>
   );
 }

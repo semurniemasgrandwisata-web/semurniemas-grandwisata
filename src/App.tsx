@@ -1,6 +1,6 @@
-import { Suspense, lazy, useEffect, useState } from 'react';
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import { User } from 'firebase/auth';
-import { CloudUpload, FileSpreadsheet, LogOut, Menu } from 'lucide-react';
+import { CloudUpload, FileSpreadsheet, LogOut, Menu, RefreshCw, Settings2 } from 'lucide-react';
 import { DashboardView } from './components/DashboardView';
 import { MagneticButton } from './components/MagneticButton';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
@@ -22,11 +22,20 @@ import {
 } from './services/firestoreLedger';
 import {
   clearCachedAccessToken,
+  ensureGoogleSheetsAccessToken,
+  getValidCachedAccessToken,
   initGoogleAuth,
   signInWithGoogle,
   signOutGoogle,
 } from './services/googleAuth';
-import { PullSyncResult, SpreadsheetMeta, SyncTabKey } from './services/googleSheetsSync';
+import {
+  AuthExpiredError,
+  fetchSpreadsheetMetadata,
+  pullLedgerFromSpreadsheet,
+  PullSyncResult,
+  SpreadsheetMeta,
+  SyncTabKey,
+} from './services/googleSheetsSync';
 import {
   AsumsiConfig,
   CatatanMasak,
@@ -39,7 +48,6 @@ import {
   StockKind,
 } from './types/ledger';
 import {
-  buildLMStockEntryFromPurchase,
   computeStockSalePreview,
   generateNotaNumber,
   parseCSVToCatatanMasak,
@@ -50,12 +58,10 @@ import {
   repairShiftedBekasiEntry,
   repairStockItem,
   syncBankAccountAcrossPurchases,
+  syncLMPurchasesToStockLM,
 } from './utils/calculations';
 import { formatTimestampID } from './utils/formatters';
 
-const AiToolsView = lazy(() =>
-  import('./components/AiToolsView').then((m) => ({ default: m.AiToolsView }))
-);
 const GoogleSyncModal = lazy(() =>
   import('./components/GoogleSyncModal').then((m) => ({ default: m.GoogleSyncModal }))
 );
@@ -147,10 +153,6 @@ const SHEET_META: Record<SheetId, { title: string; subtitle: string }> = {
     title: '7. Pengeluaran Bekasi',
     subtitle: 'Catatan biaya operasional cabang Bekasi',
   },
-  riset: {
-    title: 'Riset Pasar & Analisis Dokumen',
-    subtitle: 'Analisis file PDF, Word, Excel, PowerPoint serta cek harga emas terkini via Google Search',
-  },
 };
 
 function loadInitialState(): LedgerState {
@@ -159,10 +161,14 @@ function loadInitialState(): LedgerState {
     if (!raw) return createInitialLedgerState();
     const parsed = JSON.parse(raw) as Partial<LedgerState>;
     if (!Array.isArray(parsed.purchases)) return createInitialLedgerState();
+    const purchases = parsed.purchases;
+    const rawStockLM = Array.isArray(parsed.stockLM) ? parsed.stockLM.map(repairStockItem) : [];
+    const syncedLM = syncLMPurchasesToStockLM(purchases, rawStockLM);
     return {
       ...createInitialLedgerState(),
       ...parsed,
-      stockLM: Array.isArray(parsed.stockLM) ? parsed.stockLM.map(repairStockItem) : [],
+      purchases,
+      stockLM: syncedLM.stockLM,
       stockSilver: Array.isArray(parsed.stockSilver) ? parsed.stockSilver.map(repairStockItem) : [],
       pengeluaranCash: Array.isArray(parsed.pengeluaranCash)
         ? repairCashExpenseEntries(parsed.pengeluaranCash)
@@ -199,6 +205,7 @@ export default function App() {
   const [googleToken, setGoogleToken] = useState<string | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [isSigningIn, setIsSigningIn] = useState(false);
+  const [isQuickSyncing, setIsQuickSyncing] = useState(false);
   const [authNotice, setAuthNotice] = useState<string | null>(null);
   const [cloudNeedsUpload, setCloudNeedsUpload] = useState(false);
   const [cloudBusy, setCloudBusy] = useState(false);
@@ -206,13 +213,31 @@ export default function App() {
     loadLinkedSpreadsheet
   );
 
+  const latestStateRef = useRef(state);
+  latestStateRef.current = state;
+
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-    } catch {
-      // Ignore storage quota issues safely
-    }
+    const timer = window.setTimeout(() => {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      } catch {
+        // Ignore storage quota issues safely
+      }
+    }, 180);
+    return () => window.clearTimeout(timer);
   }, [state]);
+
+  useEffect(() => {
+    const flush = () => {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(latestStateRef.current));
+      } catch {
+        // Ignore storage quota issues safely
+      }
+    };
+    window.addEventListener('beforeunload', flush);
+    return () => window.removeEventListener('beforeunload', flush);
+  }, []);
 
   useEffect(() => {
     try {
@@ -250,23 +275,29 @@ export default function App() {
         if (!active) return;
         if (res.hasCloudData) {
           setCloudNeedsUpload(false);
-          setState((prev) => ({
-            ...prev,
-            ...res.state,
-            stockLM: res.state.stockLM
+          setState((prev) => {
+            const loadedPurchases = res.state.purchases ?? prev.purchases;
+            const rawStockLM = res.state.stockLM
               ? res.state.stockLM.map(repairStockItem)
-              : prev.stockLM,
-            stockSilver: res.state.stockSilver
-              ? res.state.stockSilver.map(repairStockItem)
-              : prev.stockSilver,
-            pengeluaranCash: res.state.pengeluaranCash
-              ? repairCashExpenseEntries(res.state.pengeluaranCash)
-              : prev.pengeluaranCash,
-            pengeluaranBekasi: res.state.pengeluaranBekasi
-              ? res.state.pengeluaranBekasi.map(repairShiftedBekasiEntry)
-              : prev.pengeluaranBekasi,
-            lastUpdated: new Date().toISOString(),
-          }));
+              : prev.stockLM;
+            const syncedLM = syncLMPurchasesToStockLM(loadedPurchases, rawStockLM);
+            return {
+              ...prev,
+              ...res.state,
+              purchases: loadedPurchases,
+              stockLM: syncedLM.stockLM,
+              stockSilver: res.state.stockSilver
+                ? res.state.stockSilver.map(repairStockItem)
+                : prev.stockSilver,
+              pengeluaranCash: res.state.pengeluaranCash
+                ? repairCashExpenseEntries(res.state.pengeluaranCash)
+                : prev.pengeluaranCash,
+              pengeluaranBekasi: res.state.pengeluaranBekasi
+                ? res.state.pengeluaranBekasi.map(repairShiftedBekasiEntry)
+                : prev.pengeluaranBekasi,
+              lastUpdated: new Date().toISOString(),
+            };
+          });
           if (res.linkedSpreadsheet && !linkedSpreadsheet) {
             setLinkedSpreadsheet({
               spreadsheetId: res.linkedSpreadsheet.spreadsheetId,
@@ -334,54 +365,48 @@ export default function App() {
   };
 
   const handleSavePurchase = (item: GoldPurchase, isEdit: boolean) => {
-    let createdLM: StockItem | null = null;
-    touch((prev) => {
-      const purchases = isEdit
-        ? prev.purchases.map((p) => (p.id === item.id ? item : p))
-        : [...prev.purchases, item];
-
-      let stockLM = prev.stockLM;
-      if (
-        !isEdit &&
-        item.kategori.toUpperCase().includes('LOGAM MULIA') &&
-        !prev.stockLM.some((s) => s.sourcePurchaseId === item.id)
-      ) {
-        const nextNo = prev.stockLM.reduce((m, s) => Math.max(m, s.no), 0) + 1;
-        createdLM = buildLMStockEntryFromPurchase(item, nextNo);
-        stockLM = [...prev.stockLM, createdLM];
-      }
-
-      return { ...prev, purchases, stockLM };
+    const nextPurchases = isEdit
+      ? state.purchases.map((p) => (p.id === item.id ? item : p))
+      : [...state.purchases, item];
+    const lmSync = syncLMPurchasesToStockLM(nextPurchases, state.stockLM, {
+      pruneRemovedLinks: isEdit,
     });
+    touch(() => ({
+      ...state,
+      purchases: nextPurchases,
+      stockLM: lmSync.stockLM,
+    }));
     runCloud(async (uid) => {
       await upsertPurchaseDoc(uid, item);
-      if (createdLM) await upsertStockDoc(uid, createdLM);
+      for (const lm of lmSync.added) await upsertStockDoc(uid, lm);
+      for (const lm of lmSync.updated) await upsertStockDoc(uid, lm);
+      for (const rmId of lmSync.removedIds) await deleteStockDoc(uid, 'LM', rmId);
     });
-    showToast(isEdit ? `Pembelian ${item.kode} diperbarui.` : `Pembelian ${item.kode} berhasil ditambahkan.`);
+    const lmNote =
+      lmSync.added.length > 0
+        ? ' · otomatis masuk Stock LM'
+        : lmSync.updated.length > 0
+          ? ' · Stock LM diperbarui'
+          : lmSync.removedIds.length > 0
+            ? ' · dilepas dari Stock LM'
+            : '';
+    showToast(
+      isEdit
+        ? `Pembelian ${item.kode} diperbarui${lmNote}.`
+        : `Pembelian ${item.kode} berhasil ditambahkan${lmNote}.`
+    );
   };
 
   const handleSavePurchasesBatch = (items: GoldPurchase[]) => {
     if (items.length === 0) return;
-    const createdLMs: StockItem[] = [];
-    touch((prev) => {
-      const purchases = [...prev.purchases, ...items];
-      let stockLM = prev.stockLM;
-      let nextNo = prev.stockLM.reduce((m, s) => Math.max(m, s.no), 0);
-
-      for (const item of items) {
-        if (
-          item.kategori.toUpperCase().includes('LOGAM MULIA') &&
-          !stockLM.some((s) => s.sourcePurchaseId === item.id)
-        ) {
-          nextNo += 1;
-          const lm = buildLMStockEntryFromPurchase(item, nextNo);
-          createdLMs.push(lm);
-          stockLM = [...stockLM, lm];
-        }
-      }
-
-      return { ...prev, purchases, stockLM };
-    });
+    const nextPurchases = [...state.purchases, ...items];
+    const synced = syncLMPurchasesToStockLM(nextPurchases, state.stockLM);
+    const createdLMs = synced.added;
+    touch(() => ({
+      ...state,
+      purchases: nextPurchases,
+      stockLM: synced.stockLM,
+    }));
     runCloud(async (uid) => {
       for (const item of items) await upsertPurchaseDoc(uid, item);
       for (const lm of createdLMs) await upsertStockDoc(uid, lm);
@@ -393,8 +418,8 @@ export default function App() {
     });
     showToast(
       items.length > 1
-        ? `${items.length} item pembelian (Nota ${notaLabel}) berhasil disimpan${createdLMs.length > 0 ? ` · +${createdLMs.length} Stock LM` : ''}.`
-        : `Pembelian ${items[0].kode} berhasil ditambahkan.`
+        ? `${items.length} item pembelian (Nota ${notaLabel}) berhasil disimpan${createdLMs.length > 0 ? ` · +${createdLMs.length} otomatis ke Stock LM` : ''}.`
+        : `Pembelian ${items[0].kode} berhasil ditambahkan${createdLMs.length > 0 ? ' · otomatis masuk Stock LM' : ''}.`
     );
   };
 
@@ -477,20 +502,29 @@ export default function App() {
   const handleApplyPulledState = (
     result: PullSyncResult,
     spreadsheetTitle: string,
-    selectedKeys?: SyncTabKey[]
+    selectedKeys?: SyncTabKey[],
+    overrideMeta?: SpreadsheetMeta | null
   ) => {
     const keySet = selectedKeys ? new Set<SyncTabKey>(selectedKeys) : null;
     const shouldApply = (key: SyncTabKey) => !keySet || keySet.has(key);
+    const activeMeta = overrideMeta ?? linkedSpreadsheet;
+
+    const mergedPurchases =
+      shouldApply('rekapan') && result.purchases ? result.purchases : state.purchases;
+    const rawMergedStockLM =
+      shouldApply('stockLM') && result.stockLM
+        ? result.stockLM.map(repairStockItem)
+        : state.stockLM;
+    const lmSynced = shouldApply('rekapan') && result.purchases
+      ? syncLMPurchasesToStockLM(mergedPurchases, rawMergedStockLM)
+      : { stockLM: rawMergedStockLM, added: [], updated: [], removedIds: [] };
 
     const merged: LedgerState = {
       ...state,
-      purchases: shouldApply('rekapan') && result.purchases ? result.purchases : state.purchases,
+      purchases: mergedPurchases,
       catatanMasak:
         shouldApply('catatan') && result.catatanMasak ? result.catatanMasak : state.catatanMasak,
-      stockLM:
-        shouldApply('stockLM') && result.stockLM
-          ? result.stockLM.map(repairStockItem)
-          : state.stockLM,
+      stockLM: lmSynced.stockLM,
       stockSilver:
         shouldApply('stockSilver') && result.stockSilver
           ? result.stockSilver.map(repairStockItem)
@@ -523,16 +557,75 @@ export default function App() {
         uploadFullLedgerToFirestore(
           uid,
           merged,
-          linkedSpreadsheet
-            ? { spreadsheetId: linkedSpreadsheet.spreadsheetId, title: linkedSpreadsheet.title }
+          activeMeta
+            ? { spreadsheetId: activeMeta.spreadsheetId, title: activeMeta.title }
             : null,
           { pruneCollections }
         )
       );
     }
     showToast(
-      `Tarik data selesai dari "${spreadsheetTitle}" (${appliedCount} tab diperbarui).`
+      `Tarik data selesai dari "${spreadsheetTitle}" (${appliedCount} tab diperbarui${lmSynced.added.length > 0 ? ` · +${lmSynced.added.length} LM otomatis ke Stock LM` : ''}).`
     );
+  };
+
+  const handleQuickSyncSheets = async () => {
+    if (isQuickSyncing || isSigningIn) return;
+    if (!linkedSpreadsheet) {
+      setModal({ type: 'google_sync' });
+      return;
+    }
+
+    setIsQuickSyncing(true);
+    setAuthNotice(null);
+    try {
+      let token = getValidCachedAccessToken() ?? googleToken;
+      if (!token) {
+        setIsSigningIn(true);
+        try {
+          const authRes = await ensureGoogleSheetsAccessToken(googleUser?.email);
+          setGoogleUser(authRes.user);
+          setGoogleToken(authRes.accessToken);
+          token = authRes.accessToken;
+        } finally {
+          setIsSigningIn(false);
+        }
+      }
+
+      if (!token) {
+        const msg =
+          'Izin akses Google Drive & Sheets belum diberikan. Klik lagi dan centang izin Drive/Sheets.';
+        setAuthNotice(msg);
+        showToast(msg);
+        return;
+      }
+
+      const freshMeta = await fetchSpreadsheetMetadata(token, linkedSpreadsheet.spreadsheetId);
+      setLinkedSpreadsheet(freshMeta);
+      const res = await pullLedgerFromSpreadsheet(
+        token,
+        freshMeta.spreadsheetId,
+        freshMeta.sheetTitles
+      );
+      if (res.details.length === 0) {
+        showToast(`Tidak ada tab yang cocok di "${freshMeta.title}".`);
+        setModal({ type: 'google_sync' });
+        return;
+      }
+      handleApplyPulledState(res, freshMeta.title, undefined, freshMeta);
+    } catch (err) {
+      if (err instanceof AuthExpiredError) {
+        handleAuthExpired();
+        showToast('Sesi Sheets berakhir. Klik Sinkron Sheets lagi untuk menyambung ulang cepat.');
+      } else {
+        const message =
+          err instanceof Error ? err.message : 'Gagal menyinkronkan data dari Google Sheets.';
+        setAuthNotice(message);
+        showToast(message);
+      }
+    } finally {
+      setIsQuickSyncing(false);
+    }
   };
 
   const handlePushComplete = (summary: string[], spreadsheetTitle: string) => {
@@ -540,12 +633,25 @@ export default function App() {
   };
 
   const handleDeletePurchase = (id: string) => {
-    touch((prev) => ({
-      ...prev,
-      purchases: prev.purchases.filter((p) => p.id !== id),
+    const nextPurchases = state.purchases.filter((p) => p.id !== id);
+    const synced = syncLMPurchasesToStockLM(nextPurchases, state.stockLM, {
+      pruneRemovedLinks: true,
+    });
+    const removedStockIds = synced.removedIds;
+    touch(() => ({
+      ...state,
+      purchases: nextPurchases,
+      stockLM: synced.stockLM,
     }));
-    runCloud((uid) => deletePurchaseDoc(uid, id));
-    showToast('Baris pembelian emas dihapus.');
+    runCloud(async (uid) => {
+      await deletePurchaseDoc(uid, id);
+      for (const rmId of removedStockIds) await deleteStockDoc(uid, 'LM', rmId);
+    });
+    showToast(
+      removedStockIds.length > 0
+        ? 'Baris pembelian LM & item terkait di Stock LM dihapus.'
+        : 'Baris pembelian emas dihapus.'
+    );
   };
 
   const handleImportCSV = async (file: File) => {
@@ -556,22 +662,17 @@ export default function App() {
         showToast('Tidak ditemukan baris valid pada file CSV.');
         return;
       }
-      touch((prev) => {
-        const newLM = parsed
-          .filter((p) => p.kategori.toUpperCase().includes('LOGAM MULIA'))
-          .map((p, idx) =>
-            buildLMStockEntryFromPurchase(
-              p,
-              prev.stockLM.reduce((m, s) => Math.max(m, s.no), 0) + idx + 1
-            )
-          );
-        return {
-          ...prev,
-          purchases: parsed,
-          stockLM: [...prev.stockLM.filter((s) => !s.sourcePurchaseId), ...newLM],
-        };
-      });
-      showToast(`Berhasil mengimpor ${parsed.length} baris dari ${file.name}.`);
+      const baseStock = state.stockLM.filter((s) => !s.sourcePurchaseId || s.status === 'TERJUAL');
+      const synced = syncLMPurchasesToStockLM(parsed, baseStock);
+      const addedCount = synced.added.length;
+      touch(() => ({
+        ...state,
+        purchases: parsed,
+        stockLM: synced.stockLM,
+      }));
+      showToast(
+        `Berhasil mengimpor ${parsed.length} baris dari ${file.name}${addedCount > 0 ? ` · +${addedCount} otomatis ke Stock LM` : ''}.`
+      );
     } catch {
       showToast('Gagal membaca file CSV.');
     }
@@ -624,6 +725,15 @@ export default function App() {
         ? `Stok ${item.kode} diperbarui.`
         : `Pembelian ${item.kind === 'LM' ? 'Stock LM' : 'Silver King'} (${item.kode}) tercatat.`
     );
+  };
+
+  const handleInlineUpdateStock = (item: StockItem) => {
+    const key = item.kind === 'LM' ? 'stockLM' : 'stockSilver';
+    touch((prev) => ({
+      ...prev,
+      [key]: prev[key].map((s) => (s.id === item.id ? item : s)),
+    }));
+    runCloud((uid) => upsertStockDoc(uid, item));
   };
 
   const handleImportCatatanCSV = async (file: File) => {
@@ -811,6 +921,25 @@ export default function App() {
     showToast('Data dikembalikan ke spreadsheet awal (35 transaksi & 7 LM).');
   };
 
+  const sidebarCounts = useMemo(
+    () => ({
+      rekapan: state.purchases.length,
+      catatan: state.catatanMasak.length,
+      lmTersedia: state.stockLM.filter((s) => s.status === 'TERSEDIA').length,
+      silverTersedia: state.stockSilver.filter((s) => s.status === 'TERSEDIA').length,
+      cash: state.pengeluaranCash.length,
+      bekasi: state.pengeluaranBekasi.length,
+    }),
+    [
+      state.purchases.length,
+      state.catatanMasak.length,
+      state.stockLM,
+      state.stockSilver,
+      state.pengeluaranCash.length,
+      state.pengeluaranBekasi.length,
+    ]
+  );
+
   const meta = SHEET_META[activeSheet];
 
   return (
@@ -832,14 +961,7 @@ export default function App() {
         onRequestReset={() => setConfirmResetOpen(true)}
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
-        counts={{
-          rekapan: state.purchases.length,
-          catatan: state.catatanMasak.length,
-          lmTersedia: state.stockLM.filter((s) => s.status === 'TERSEDIA').length,
-          silverTersedia: state.stockSilver.filter((s) => s.status === 'TERSEDIA').length,
-          cash: state.pengeluaranCash.length,
-          bekasi: state.pengeluaranBekasi.length,
-        }}
+        counts={sidebarCounts}
       />
 
       <div className="relative z-10 flex min-w-0 flex-1 flex-col">
@@ -918,18 +1040,45 @@ export default function App() {
                 </button>
               )}
               <MagneticButton
-                onClick={() => setModal({ type: 'google_sync' })}
-                className={`inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border px-3 text-[12px] font-bold backdrop-blur-md ${
+                onClick={() => void handleQuickSyncSheets()}
+                disabled={isQuickSyncing || isSigningIn}
+                title={
+                  linkedSpreadsheet
+                    ? googleToken
+                      ? `1-klik sinkron langsung dari "${linkedSpreadsheet.title}"`
+                      : `Sambung cepat & tarik data dari "${linkedSpreadsheet.title}"`
+                    : 'Pilih & hubungkan Google Spreadsheet'
+                }
+                className={`inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border px-3 text-[12px] font-bold backdrop-blur-md disabled:cursor-wait disabled:opacity-70 ${
                   googleUser && googleToken
                     ? 'border-[#34D399]/45 bg-[#0F2C20]/75 text-[#86EFAC] hover:bg-[#143B2B]/85'
                     : 'border-[#E2C27A]/24 bg-white/8 text-[#F4EFE4] hover:bg-white/14'
                 }`}
               >
-                <FileSpreadsheet className="h-3.5 w-3.5 text-[#5EE6A8]" />
+                {isQuickSyncing ? (
+                  <RefreshCw className="h-3.5 w-3.5 animate-spin text-[#5EE6A8]" />
+                ) : (
+                  <FileSpreadsheet className="h-3.5 w-3.5 text-[#5EE6A8]" />
+                )}
                 <span className="hidden sm:inline">
-                  {linkedSpreadsheet && googleToken ? 'Sheets Terhubung' : 'Sinkron Sheets'}
+                  {isQuickSyncing
+                    ? 'Menyinkronkan...'
+                    : linkedSpreadsheet
+                      ? googleToken
+                        ? 'Sinkron Sheets'
+                        : 'Sinkron Cepat'
+                      : 'Sinkron Sheets'}
                 </span>
               </MagneticButton>
+              <button
+                type="button"
+                onClick={() => setModal({ type: 'google_sync' })}
+                aria-label="Opsi Sinkronisasi Google Sheets"
+                title="Kelola file spreadsheet, preview tab, atau kirim data ke Sheets"
+                className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#E2C27A]/24 bg-white/8 text-[#F4EFE4] backdrop-blur-md transition hover:bg-white/14"
+              >
+                <Settings2 className="h-3.5 w-3.5" />
+              </button>
               <PWAInstallButton />
             </div>
           </div>
@@ -989,16 +1138,6 @@ export default function App() {
               >
                 {activeSheet === 'laporan' && <LaporanView state={state} />}
 
-                {activeSheet === 'riset' && (
-                  <AiToolsView
-                    user={googleUser}
-                    authReady={authReady}
-                    isSigningIn={isSigningIn}
-                    onSignIn={handleGoogleSignIn}
-                    onNotify={showToast}
-                  />
-                )}
-
                 {activeSheet === 'rekapan' && (
                   <RekapanPembelianView
                     purchases={state.purchases}
@@ -1020,6 +1159,7 @@ export default function App() {
                 {activeSheet === 'catatan' && (
                   <CatatanMasakView
                     entries={state.catatanMasak}
+                    purchases={state.purchases}
                     onOpenModal={setModal}
                     onDeleteEntry={handleDeleteCatatan}
                     onImportCSV={handleImportCatatanCSV}
@@ -1030,7 +1170,9 @@ export default function App() {
                   <StockView
                     kind="LM"
                     items={state.stockLM}
+                    purchases={state.purchases}
                     onOpenModal={setModal}
+                    onUpdateItem={handleInlineUpdateStock}
                     onDeleteItem={(id) => handleDeleteStock('LM', id)}
                     onImportCSV={(file) => handleImportStockCSV('LM', file)}
                   />
@@ -1040,7 +1182,9 @@ export default function App() {
                   <StockView
                     kind="SILVER"
                     items={state.stockSilver}
+                    purchases={state.purchases}
                     onOpenModal={setModal}
+                    onUpdateItem={handleInlineUpdateStock}
                     onDeleteItem={(id) => handleDeleteStock('SILVER', id)}
                     onImportCSV={(file) => handleImportStockCSV('SILVER', file)}
                   />

@@ -212,10 +212,11 @@ async function createWindow() {
     session.defaultSession.setUserAgent(cleanUA);
   }
 
-  // Clear only stale Service Workers so updated .exe always loads fresh bundled files
+  // Clear only stale Service Workers and HTTP cache so updated .exe always loads fresh files
   // (localStorage, cookies, and IndexedDB data remain untouched)
   try {
     await session.defaultSession.clearStorageData({ storages: ['serviceworkers'] });
+    await session.defaultSession.clearCache();
   } catch {
     // ignore storage cleanup errors on first launch
   }

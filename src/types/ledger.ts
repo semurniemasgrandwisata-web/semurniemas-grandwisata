@@ -7,8 +7,7 @@ export type SheetId =
   | 'lm'
   | 'silver'
   | 'cash'
-  | 'bekasi'
-  | 'riset';
+  | 'bekasi';
 
 export type PurchaseCategory = 'PERHIASAN' | 'LOGAM MULIA' | 'TEMBAKAN' | 'LAINNYA';
 
@@ -54,23 +53,46 @@ export interface AsumsiItemRow {
   estimasiGram24kKotor: number;
   estimasiGram24kSetelahSusut: number;
   modalPembelian: number;
+  biayaAdmin: number;
+  modalPlusAdmin: number;
   biayaMasak: number;
+  modalPlusBiaya: number;
+  modalPlusBiayaPlusAdmin: number;
   estimasiNilaiJual: number;
   estimasiLaba: number;
+  estimasiLabaSetelahAdmin: number;
   marginPersen: number;
 }
 
 export interface AsumsiBatchSummary {
   kodeMasak: string;
   jumlahItem: number;
+  jumlahItemTanpaTembakan: number;
+  jumlahItemTembakan: number;
   totalBeratKotor: number;
   totalBeratBersih: number;
+  totalBeratBersihTanpaTembakan: number;
   totalSelisihBatu: number;
   totalEstimasiGram24k: number;
+  totalEstimasiGram24kTanpaTembakan: number;
   totalModalPembelian: number;
+  totalModalPembelianTanpaTembakan: number;
+  totalBiayaAdmin: number;
+  totalBiayaAdminTanpaTembakan: number;
+  totalModalPlusAdmin: number;
+  totalModalPlusAdminTanpaTembakan: number;
   totalBiayaMasak: number;
+  totalBiayaMasakTanpaTembakan: number;
+  totalModalPlusBiaya: number;
+  totalModalPlusBiayaTanpaTembakan: number;
+  totalModalPlusBiayaPlusAdmin: number;
+  totalModalPlusBiayaPlusAdminTanpaTembakan: number;
   totalEstimasiNilaiJual: number;
+  totalEstimasiNilaiJualTanpaTembakan: number;
   totalEstimasiLaba: number;
+  totalEstimasiLabaTanpaTembakan: number;
+  totalEstimasiLabaSetelahAdmin: number;
+  totalEstimasiLabaSetelahAdminTanpaTembakan: number;
   marginPersen: number;
   rataKadarPersen: number;
 }
@@ -192,8 +214,7 @@ export interface ModalRequest {
     | 'edit_cash'
     | 'add_bekasi'
     | 'edit_bekasi'
-    | 'google_sync'
-    | 'gas_export';
+  | 'google_sync';
   itemId?: string;
   stockKind?: StockKind;
   notaTarget?: {

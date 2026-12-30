@@ -1,7 +1,20 @@
 import React, { useRef } from 'react';
-import { Download, Search, Upload, X } from 'lucide-react';
+import { Calendar, Download, Search, Upload, X } from 'lucide-react';
 import { FilterCriteria } from '../types/ledger';
+import {
+  computeDateRangePreset,
+  DateRangePreset,
+  PaymentFilterKey,
+} from '../utils/calculations';
+import { DateInputID } from './DateInputID';
 import { MagneticButton } from './MagneticButton';
+
+export interface PaymentFilterOption {
+  id: PaymentFilterKey;
+  label: string;
+  count?: number;
+  activeCls?: string;
+}
 
 interface FilterToolbarProps {
   draft: FilterCriteria;
@@ -11,7 +24,19 @@ interface FilterToolbarProps {
   onExportCSV: () => void;
   onImportCSV?: (file: File) => void;
   placeholder?: string;
+  paymentFilter?: PaymentFilterKey;
+  onChangePaymentFilter?: (next: PaymentFilterKey) => void;
+  paymentOptions?: PaymentFilterOption[];
+  paymentLabel?: string;
 }
+
+const DATE_PRESETS: { id: DateRangePreset; label: string }[] = [
+  { id: 'ALL', label: 'Semua' },
+  { id: 'TODAY', label: 'Hari Ini' },
+  { id: '7D', label: '7 Hari' },
+  { id: 'THIS_MONTH', label: 'Bulan Ini' },
+  { id: 'LAST_MONTH', label: 'Bulan Lalu' },
+];
 
 export function FilterToolbar({
   draft,
@@ -21,6 +46,10 @@ export function FilterToolbar({
   onExportCSV,
   onImportCSV,
   placeholder = 'Cari tanggal, kategori, keterangan, no. nota, metode bayar, rekening...',
+  paymentFilter = 'ALL',
+  onChangePaymentFilter,
+  paymentOptions,
+  paymentLabel = 'Pembayaran',
 }: FilterToolbarProps) {
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -28,6 +57,15 @@ export function FilterToolbar({
     e.preventDefault();
     onApply();
   };
+
+  const activePreset = DATE_PRESETS.find((p) => {
+    const r = computeDateRangePreset(p.id);
+    return draft.tanggalMulai === r.tanggalMulai && draft.tanggalAkhir === r.tanggalAkhir;
+  })?.id;
+
+  const hasAnyQuickFilter = Boolean(
+    draft.tanggalMulai || draft.tanggalAkhir || paymentFilter !== 'ALL'
+  );
 
   return (
     <form
@@ -50,8 +88,7 @@ export function FilterToolbar({
               value={draft.query}
               onChange={(e) =>
                 onChangeDraft({
-                  tanggalMulai: '',
-                  tanggalAkhir: '',
+                  ...draft,
                   query: e.target.value,
                 })
               }
@@ -62,7 +99,7 @@ export function FilterToolbar({
               <button
                 type="button"
                 aria-label="Hapus pencarian"
-                onClick={onReset}
+                onClick={() => onChangeDraft({ ...draft, query: '' })}
                 className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-[#8A7C64] hover:bg-[#EFE8DA] hover:text-[#1A1610]"
               >
                 <X className="h-3.5 w-3.5" />
@@ -117,6 +154,113 @@ export function FilterToolbar({
             </>
           )}
         </div>
+      </div>
+
+      {/* Quick Filter Row: Rentang Tanggal & Metode Pembayaran */}
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-2.5 border-t border-[#EFE8DA] pt-3">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="mr-0.5 inline-flex items-center gap-1 text-[11px] font-bold uppercase tracking-wide text-[#7D7058]">
+              <Calendar className="h-3.5 w-3.5" />
+              Tanggal:
+            </span>
+            <div className="inline-flex flex-wrap rounded-lg border border-[#E6DFD0] bg-[#FAF7F0] p-0.5">
+              {DATE_PRESETS.map((preset) => {
+                const isActive = activePreset === preset.id;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => {
+                      const range = computeDateRangePreset(preset.id);
+                      onChangeDraft({
+                        ...draft,
+                        tanggalMulai: range.tanggalMulai,
+                        tanggalAkhir: range.tanggalAkhir,
+                      });
+                    }}
+                    className={`h-6 rounded-md px-2 text-[11px] font-semibold transition ${
+                      isActive
+                        ? 'bg-[#16120B] text-[#F4D078]'
+                        : 'text-[#5C513D] hover:bg-[#EFE8DA] hover:text-[#1A1610]'
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                );
+              })}
+            </div>
+            <div className="flex items-center gap-1.5">
+              <div className="w-[126px]">
+                <DateInputID
+                  ariaLabel="Tanggal mulai"
+                  value={draft.tanggalMulai}
+                  onChange={(iso) =>
+                    onChangeDraft({ ...draft, tanggalMulai: iso })
+                  }
+                  className="h-7 rounded-lg border border-[#DED6C5] bg-[#FDFBF7] px-2 text-[11.5px] text-[#1A1610] focus:border-[#B88719] focus:outline-none"
+                />
+              </div>
+              <span className="text-[11px] font-semibold text-[#8A7C64]">s/d</span>
+              <div className="w-[126px]">
+                <DateInputID
+                  ariaLabel="Tanggal akhir"
+                  value={draft.tanggalAkhir}
+                  onChange={(iso) =>
+                    onChangeDraft({ ...draft, tanggalAkhir: iso })
+                  }
+                  className="h-7 rounded-lg border border-[#DED6C5] bg-[#FDFBF7] px-2 text-[11.5px] text-[#1A1610] focus:border-[#B88719] focus:outline-none"
+                />
+              </div>
+            </div>
+          </div>
+
+          {paymentOptions && paymentOptions.length > 0 && onChangePaymentFilter && (
+            <>
+              <div className="hidden h-5 w-px bg-[#E6DFD0] xl:block" aria-hidden="true" />
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="mr-0.5 text-[11px] font-bold uppercase tracking-wide text-[#7D7058]">
+                  {paymentLabel}:
+                </span>
+                <div className="inline-flex flex-wrap rounded-lg border border-[#E6DFD0] bg-[#FAF7F0] p-0.5">
+                  {paymentOptions.map((opt) => {
+                    const isActive = paymentFilter === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => onChangePaymentFilter(opt.id)}
+                        className={`h-6 rounded-md px-2 text-[11px] font-semibold transition ${
+                          isActive
+                            ? opt.activeCls || 'bg-[#16120B] text-[#F4D078]'
+                            : 'text-[#5C513D] hover:bg-[#EFE8DA] hover:text-[#1A1610]'
+                        }`}
+                      >
+                        {opt.label}
+                        {opt.count !== undefined && (
+                          <span className="font-num ml-1 opacity-80">({opt.count})</span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </>
+          )}
+        </div>
+
+        {hasAnyQuickFilter && (
+          <button
+            type="button"
+            onClick={() => {
+              onChangeDraft({ ...draft, tanggalMulai: '', tanggalAkhir: '' });
+              onChangePaymentFilter?.('ALL');
+            }}
+            className="text-[11.5px] font-semibold text-[#9F710F] underline-offset-2 hover:underline"
+          >
+            Hapus Filter Cepat
+          </button>
+        )}
       </div>
     </form>
   );

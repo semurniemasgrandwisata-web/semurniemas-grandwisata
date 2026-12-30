@@ -29,17 +29,6 @@ import {
 } from '../types/ledger';
 import { User } from 'firebase/auth';
 
-export interface AiInsightLogRecord {
-  id: string;
-  kind: 'DOC_ANALYSIS' | 'MARKET_SEARCH';
-  title: string;
-  prompt: string;
-  summary: string;
-  sourceCount: number;
-  fileMimeType?: string;
-  createdAtISO?: string;
-}
-
 function safeId(raw: string): string {
   const cleaned = raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
   return cleaned || `doc_${Date.now()}`;
@@ -620,73 +609,6 @@ export async function deleteExpenseDoc(
   const path = `users/${uid}/${col}/${id}`;
   try {
     await deleteDoc(doc(db, 'users', uid, col, id));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
-  }
-}
-
-export async function saveAiInsightLog(
-  uid: string,
-  entry: Omit<AiInsightLogRecord, 'id' | 'createdAtISO'>
-): Promise<AiInsightLogRecord> {
-  const id = safeId(`ai_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
-  const path = `users/${uid}/aiLogs/${id}`;
-  try {
-    const payload: Record<string, unknown> = {
-      ownerId: uid,
-      kind: entry.kind,
-      title: str(entry.title, 200, 'Analisis'),
-      prompt: str(entry.prompt, 1000, '-'),
-      summary: str(entry.summary, 15000, ''),
-      sourceCount: nonNegInt(entry.sourceCount),
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    };
-    if (entry.fileMimeType) payload.fileMimeType = str(entry.fileMimeType, 140);
-    await setDoc(doc(db, 'users', uid, 'aiLogs', id), payload);
-    return {
-      id,
-      ...entry,
-      createdAtISO: new Date().toISOString(),
-    };
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, path);
-  }
-}
-
-export async function loadAiInsightLogs(uid: string): Promise<AiInsightLogRecord[]> {
-  const path = `users/${uid}/aiLogs`;
-  try {
-    const q = query(collection(db, 'users', uid, 'aiLogs'), where('ownerId', '==', uid), limit(30));
-    const snap = await getDocs(q);
-    return snap.docs
-      .map((d) => {
-        const data = d.data();
-        const created = data.createdAt instanceof Timestamp ? data.createdAt.toDate().toISOString() : undefined;
-        return {
-          id: d.id,
-          kind: (data.kind === 'MARKET_SEARCH' ? 'MARKET_SEARCH' : 'DOC_ANALYSIS') as
-            | 'DOC_ANALYSIS'
-            | 'MARKET_SEARCH',
-          title: str(data.title, 200),
-          prompt: str(data.prompt, 1000),
-          summary: str(data.summary, 15000),
-          sourceCount: nonNegInt(data.sourceCount),
-          fileMimeType: typeof data.fileMimeType === 'string' ? data.fileMimeType : undefined,
-          createdAtISO: created,
-        };
-      })
-      .sort((a, b) => (b.createdAtISO || '').localeCompare(a.createdAtISO || ''));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
-  }
-}
-
-export async function deleteAiInsightLog(uid: string, idRaw: string): Promise<void> {
-  const id = safeId(idRaw);
-  const path = `users/${uid}/aiLogs/${id}`;
-  try {
-    await deleteDoc(doc(db, 'users', uid, 'aiLogs', id));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }

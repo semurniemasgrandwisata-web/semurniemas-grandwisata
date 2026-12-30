@@ -2,10 +2,12 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createInitialLedgerState, SEED_PURCHASES, SEED_STOCK_LM } from '../data/seedData.ts';
 import {
+  applyInlineStockFieldUpdate,
   computeAsumsiMasak,
   computeBekasiSummary,
   computeCashBalanceSummary,
   computeDashboardMetrics,
+  computeDateRangePreset,
   computeKasMasukDetails,
   computeMonthlyFinancialReport,
   computeStockSalePreview,
@@ -13,6 +15,11 @@ import {
   extractBankAccountDirectory,
   filterByDateAndQuery,
   generateNotaNumber,
+  getCatatanPaymentMethod,
+  getExpensePaymentMethod,
+  getPurchasePaymentMethod,
+  getStockPaymentMethod,
+  isLMPurchaseCategory,
   normalizeBekasiCategory,
   parseCSVToCatatanMasak,
   parseCSVToExpenses,
@@ -24,11 +31,15 @@ import {
   repairStockItem,
   resolveStockStatusAndBuyer,
   sliceLedgerStateByPeriod,
+  sortRowsByDateAsc,
   syncBankAccountAcrossPurchases,
+  syncLMPurchasesToStockLM,
 } from './calculations.ts';
 import { parseStockRows } from '../services/googleSheetsSync.ts';
 import {
   ddmmyyyyToISO,
+  formatDateID,
+  formatShortDateID,
   parseIndonesianNumber,
   parseKadarPurityPercent,
 } from './formatters.ts';
@@ -70,6 +81,25 @@ test('seed data reflects exact totals from uploaded CSV', () => {
   assert.equal(metrics.stockLM.tersediaPcs, 7);
   assert.equal(Number(metrics.stockLM.tersediaGram.toFixed(3)), 40);
   assert.equal(metrics.stockLM.modalAktif, 87580000);
+  assert.equal(metrics.weightBreakdown.perhiasanCount, 26);
+  assert.equal(metrics.weightBreakdown.tembakanCount, 2);
+  assert.equal(metrics.weightBreakdown.lmCount, 7);
+  assert.equal(Number(metrics.weightBreakdown.perhiasanBersih.toFixed(3)), 91.17);
+  assert.equal(Number(metrics.weightBreakdown.tembakanBersih.toFixed(3)), 0.25);
+  assert.equal(Number(metrics.weightBreakdown.totalBersihNonLM.toFixed(3)), 91.42);
+  assert.equal(Number(metrics.weightBreakdown.lmBersih.toFixed(3)), 40);
+  assert.equal(
+    Number(
+      (
+        metrics.weightBreakdown.perhiasanBersih +
+        metrics.weightBreakdown.tembakanBersih +
+        metrics.weightBreakdown.lmBersih
+      ).toFixed(3)
+    ),
+    Number(metrics.totalBeratBersih.toFixed(3))
+  );
+  assert.equal(metrics.asumsiTanpaTembakan.totalModalPlusBiayaPlusAdmin, 128363950);
+  assert.equal(metrics.asumsi.totalModalPlusBiayaPlusAdmin, 128940190);
 });
 
 test('computeAsumsiMasak excludes LOGAM MULIA completely and simulates non-LM items uniformly', () => {
@@ -79,7 +109,7 @@ test('computeAsumsiMasak excludes LOGAM MULIA completely and simulates non-LM it
     susutMasakPersen: 1.5,
   });
 
-  // 35 total purchases - 7 LOGAM MULIA = 28 non-LM items
+  // 35 total purchases - 7 LOGAM MULIA = 28 non-LM items (26 non-TEMBAKAN + 2 TEMBAKAN)
   assert.equal(result.items.length, 28);
   assert.ok(result.items.every((i) => !i.kategori.toUpperCase().includes('LOGAM MULIA')));
   assert.equal(result.batches.length, 1);
@@ -87,6 +117,32 @@ test('computeAsumsiMasak excludes LOGAM MULIA completely and simulates non-LM it
   assert.ok(result.items.every((i) => i.biayaMasak > 0));
   assert.ok(result.totals.totalEstimasiGram24k > 40);
   assert.ok(result.totals.totalBiayaMasak > 0);
+  assert.equal(Number(result.totals.totalBeratBersih.toFixed(3)), 91.42);
+  assert.equal(result.totalsTanpaTembakan.jumlahItem, 26);
+  assert.equal(result.totalsTembakan.jumlahItem, 2);
+  assert.equal(Number(result.totalsTanpaTembakan.totalBeratBersih.toFixed(3)), 91.17);
+  assert.equal(Number(result.totalsTembakan.totalBeratBersih.toFixed(3)), 0.25);
+  assert.equal(result.totals.totalModalPembelian + result.totals.totalBiayaMasak, 128920190);
+  assert.equal(result.totals.totalBiayaAdmin, 20000);
+  assert.equal(result.totals.totalModalPlusAdmin, 126654690);
+  assert.equal(result.totals.totalModalPlusBiayaPlusAdmin, 128940190);
+  assert.equal(result.totalsTanpaTembakan.totalModalPlusBiaya, 128343950);
+  assert.equal(result.totalsTanpaTembakan.totalBiayaAdmin, 20000);
+  assert.equal(result.totalsTanpaTembakan.totalModalPlusAdmin, 126084700);
+  assert.equal(result.totalsTanpaTembakan.totalModalPlusBiayaPlusAdmin, 128363950);
+  assert.equal(result.totalsTembakan.totalModalPlusBiaya, 576240);
+  assert.equal(result.totalsTembakan.totalBiayaAdmin, 0);
+  assert.equal(result.totalsTembakan.totalModalPlusBiayaPlusAdmin, 576240);
+  assert.equal(
+    Number(result.batches[0].totalBeratBersihTanpaTembakan.toFixed(3)),
+    91.17
+  );
+  assert.equal(
+    result.batches[0].totalModalPembelianTanpaTembakan +
+      result.batches[0].totalBiayaMasakTanpaTembakan,
+    128343950
+  );
+  assert.equal(result.batches[0].totalModalPlusBiayaPlusAdminTanpaTembakan, 128363950);
 });
 
 test('computeStockSalePreview and computeStockSummary calculate profit & margin accurately', () => {
@@ -749,5 +805,289 @@ test('computeKasMasukDetails breaks down all 4 inflow sources and reconciles to 
   assert.equal(byKey.SILVER.total, 2500000);
   assert.equal(byKey.MASAK.total, 17850000);
   assert.equal(byKey.OP.total, 3500000);
+});
+
+test('sortRowsByDateAsc orders scrambled dates chronologically ascending and renumbers NO 1..N', () => {
+  const rows = [
+    { no: 1, tanggal: '2026-12-28', label: 'c' },
+    { no: 2, tanggal: '', label: 'empty' },
+    { no: 5, tanggal: '2026-12-03', label: 'a2' },
+    { no: 3, tanggal: '2026-12-03', label: 'a1' },
+    { no: 4, tanggal: '2026-12-15', label: 'b' },
+  ];
+  const sorted = sortRowsByDateAsc(rows, (r) => r.tanggal);
+  assert.deepEqual(
+    sorted.map((r) => [r.no, r.tanggal, r.label]),
+    [
+      [1, '2026-12-03', 'a1'],
+      [2, '2026-12-03', 'a2'],
+      [3, '2026-12-15', 'b'],
+      [4, '2026-12-28', 'c'],
+      [5, '', 'empty'],
+    ]
+  );
+});
+
+test('isLMPurchaseCategory and syncLMPurchasesToStockLM auto-sync LM rows without duplicating or deleting TERJUAL history', () => {
+  assert.equal(isLMPurchaseCategory('LOGAM MULIA'), true);
+  assert.equal(isLMPurchaseCategory('logam mulia antam'), true);
+  assert.equal(isLMPurchaseCategory('LM'), true);
+  assert.equal(isLMPurchaseCategory(' lm '), true);
+  assert.equal(isLMPurchaseCategory('PERHIASAN'), false);
+  assert.equal(isLMPurchaseCategory('TEMBAKAN'), false);
+
+  const lmPurchase = {
+    ...SEED_PURCHASES[0],
+    id: 'p-lm-new-1',
+    tanggal: '2026-12-29',
+    kode: 'LM-AUTO-1',
+    kadar: '99,99(2025)',
+    beratKotor: 5,
+    beratBersih: 5,
+    selisihBatu: 0,
+    kategori: 'LM',
+    nominal: 11250000,
+    namaRekening: 'BUDI',
+  };
+  const perhiasanPurchase = {
+    ...SEED_PURCHASES[0],
+    id: 'p-perhiasan-1',
+    tanggal: '2026-12-29',
+    kode: 'PR-1',
+    kadar: '16',
+    beratKotor: 2,
+    beratBersih: 2,
+    selisihBatu: 0,
+    kategori: 'PERHIASAN',
+    nominal: 2800000,
+  };
+
+  // Asumsi Masak must exclude both "LOGAM MULIA" and "LM"
+  const asumsi = computeAsumsiMasak([lmPurchase, perhiasanPurchase], {
+    hargaEmas24kPerGram: 2200000,
+    biayaMasakPerGram: 25000,
+    susutMasakPersen: 1.5,
+  });
+  assert.equal(asumsi.items.length, 1);
+  assert.equal(asumsi.items[0].purchaseId, 'p-perhiasan-1');
+
+  // Auto-add missing LM purchase into Stock LM
+  const firstSync = syncLMPurchasesToStockLM([lmPurchase, perhiasanPurchase], []);
+  assert.equal(firstSync.added.length, 1);
+  assert.equal(firstSync.stockLM.length, 1);
+  assert.equal(firstSync.stockLM[0].sourcePurchaseId, 'p-lm-new-1');
+  assert.equal(firstSync.stockLM[0].kode, 'LM-AUTO-1');
+  assert.equal(firstSync.stockLM[0].tahunSeri, '2025');
+  assert.equal(firstSync.stockLM[0].beratGram, 5);
+  assert.equal(firstSync.stockLM[0].nominalBeli, 11250000);
+  assert.equal(firstSync.stockLM[0].supplier, 'BUDI');
+  assert.equal(firstSync.stockLM[0].status, 'TERSEDIA');
+
+  // Deduplication against matching unlinked imported Stock LM row
+  const unlinkedMatching = {
+    ...SEED_STOCK_LM[0],
+    id: 'unlinked-lm-1',
+    sourcePurchaseId: undefined,
+    tanggalBeli: '2026-12-29',
+    kode: 'LM-AUTO-1',
+    beratGram: 5,
+    nominalBeli: 11250000,
+    status: 'TERSEDIA' as const,
+  };
+  const dedupSync = syncLMPurchasesToStockLM([lmPurchase], [unlinkedMatching]);
+  assert.equal(dedupSync.added.length, 0);
+  assert.equal(dedupSync.stockLM.length, 1);
+
+  // Edit purchase updates linked TERSEDIA item while keeping custom brand
+  const withCustomBrand = firstSync.stockLM.map((s) => ({ ...s, brand: 'UBS Gold' }));
+  const editedPurchase = { ...lmPurchase, nominal: 11500000, beratBersih: 5 };
+  const editSync = syncLMPurchasesToStockLM([editedPurchase], withCustomBrand, {
+    pruneRemovedLinks: true,
+  });
+  assert.equal(editSync.updated.length, 1);
+  assert.equal(editSync.stockLM[0].nominalBeli, 11500000);
+  assert.equal(editSync.stockLM[0].hargaBeliPerGram, 2300000);
+  assert.equal(editSync.stockLM[0].brand, 'UBS Gold');
+
+  // Recategorize LM -> PERHIASAN removes linked TERSEDIA item
+  const recatSync = syncLMPurchasesToStockLM(
+    [{ ...editedPurchase, kategori: 'PERHIASAN' }],
+    editSync.stockLM,
+    { pruneRemovedLinks: true }
+  );
+  assert.deepEqual(recatSync.removedIds, [editSync.stockLM[0].id]);
+  assert.equal(recatSync.stockLM.length, 0);
+
+  // Delete purchase removes TERSEDIA link but preserves TERJUAL history
+  const soldLinked = editSync.stockLM.map((s) => ({
+    ...s,
+    status: 'TERJUAL' as const,
+    nominalJual: 12000000,
+    laba: 500000,
+  }));
+  const deleteSoldSync = syncLMPurchasesToStockLM([], soldLinked, {
+    pruneRemovedLinks: true,
+  });
+  assert.equal(deleteSoldSync.removedIds.length, 0);
+  assert.equal(deleteSoldSync.stockLM.length, 1);
+  assert.equal(deleteSoldSync.stockLM[0].status, 'TERJUAL');
+});
+
+test('applyInlineStockFieldUpdate edits brand, beli/g, jual/g, total jual, pembeli without altering synced modal/berat and preserves custom beli/g on re-sync', () => {
+  const lmPurchase = {
+    ...SEED_PURCHASES[0],
+    id: 'p-lm-inline-1',
+    tanggal: '2026-12-30',
+    kode: 'LM-INL-1',
+    kadar: '99,99(2026)',
+    beratKotor: 5,
+    beratBersih: 5,
+    selisihBatu: 0,
+    kategori: 'LOGAM MULIA',
+    nominal: 11000000,
+    namaRekening: 'SARI',
+  };
+  const initial = syncLMPurchasesToStockLM([lmPurchase], []).stockLM[0];
+  assert.equal(initial.hargaBeliPerGram, 2200000);
+
+  // Edit NO. NOTA without altering status
+  const withNota = applyInlineStockFieldUpdate(initial, 'nomorNotaJual', 'NOTA-LM-20261230-001', '2026-12-30');
+  assert.equal(withNota.nomorNotaJual, 'NOTA-LM-20261230-001');
+  assert.equal(withNota.status, 'TERSEDIA');
+
+  // Edit BRAND and BELI/G inline
+  const withBrand = applyInlineStockFieldUpdate(withNota, 'brand', 'UBS Gold', '2026-12-30');
+  const withCustomBeli = applyInlineStockFieldUpdate(withBrand, 'hargaBeliPerGram', '2215000', '2026-12-30');
+  assert.equal(withCustomBeli.brand, 'UBS Gold');
+  assert.equal(withCustomBeli.hargaBeliPerGram, 2215000);
+  assert.equal(withCustomBeli.nominalBeli, 11000000); // synced MODAL untouched
+  assert.equal(withCustomBeli.beratGram, 5); // synced BERAT untouched
+  assert.equal(withCustomBeli.kode, 'LM-INL-1'); // synced KODE untouched
+
+  // Re-sync after Rekapan nominal update preserves custom BRAND & BELI/G
+  const editedPurchase = { ...lmPurchase, nominal: 11100000 };
+  const resync = syncLMPurchasesToStockLM([editedPurchase], [withCustomBeli], {
+    pruneRemovedLinks: true,
+  });
+  assert.equal(resync.stockLM[0].nominalBeli, 11100000);
+  assert.equal(resync.stockLM[0].brand, 'UBS Gold');
+  assert.equal(resync.stockLM[0].hargaBeliPerGram, 2215000);
+
+  // Edit JUAL/G auto-calculates TOTAL JUAL, LABA, and status
+  const withJualG = applyInlineStockFieldUpdate(resync.stockLM[0], 'hargaJualPerGram', '2350000', '2026-12-30');
+  assert.equal(withJualG.hargaJualPerGram, 2350000);
+  assert.equal(withJualG.nominalJual, 11750000);
+  assert.equal(withJualG.laba, 650000);
+  assert.equal(withJualG.status, 'TERJUAL');
+
+  // Edit TOTAL JUAL auto-updates JUAL/G and LABA
+  const withTotalJual = applyInlineStockFieldUpdate(withJualG, 'nominalJual', '12000000', '2026-12-30');
+  assert.equal(withTotalJual.nominalJual, 12000000);
+  assert.equal(withTotalJual.hargaJualPerGram, 2400000);
+  assert.equal(withTotalJual.laba, 900000);
+
+  // Edit PEMBELI
+  const withBuyer = applyInlineStockFieldUpdate(withTotalJual, 'namaPembeli', 'TOTON', '2026-12-30');
+  assert.equal(withBuyer.namaPembeli, 'TOTON');
+  assert.equal(withBuyer.status, 'TERJUAL');
+});
+
+test('computeDateRangePreset and payment method classifiers work cleanly across all sheets', () => {
+  assert.deepEqual(computeDateRangePreset('ALL', '2026-12-30'), {
+    tanggalMulai: '',
+    tanggalAkhir: '',
+  });
+  assert.deepEqual(computeDateRangePreset('TODAY', '2026-12-30'), {
+    tanggalMulai: '2026-12-30',
+    tanggalAkhir: '2026-12-30',
+  });
+  assert.deepEqual(computeDateRangePreset('7D', '2026-12-30'), {
+    tanggalMulai: '2026-12-24',
+    tanggalAkhir: '2026-12-30',
+  });
+  assert.deepEqual(computeDateRangePreset('THIS_MONTH', '2026-12-30'), {
+    tanggalMulai: '2026-12-01',
+    tanggalAkhir: '2026-12-31',
+  });
+  assert.deepEqual(computeDateRangePreset('LAST_MONTH', '2026-12-30'), {
+    tanggalMulai: '2026-11-01',
+    tanggalAkhir: '2026-11-30',
+  });
+
+  // Purchase payment methods
+  assert.equal(
+    getPurchasePaymentMethod({ pembayaranCash: 500000, pembayaranTransferAdmin: 0 }),
+    'CASH'
+  );
+  assert.equal(
+    getPurchasePaymentMethod({ pembayaranCash: 0, pembayaranTransferAdmin: 2000000 }),
+    'TRANSFER'
+  );
+  assert.equal(
+    getPurchasePaymentMethod({ pembayaranCash: 500000, pembayaranTransferAdmin: 1500000 }),
+    'CAMPURAN'
+  );
+
+  // Stock payment methods (sale method takes precedence, otherwise falls back to linked purchase)
+  const linkedMap = new Map([
+    [
+      'p-1',
+      {
+        ...SEED_PURCHASES[0],
+        id: 'p-1',
+        pembayaranCash: 0,
+        pembayaranTransferAdmin: 11000000,
+      },
+    ],
+  ]);
+  assert.equal(getStockPaymentMethod({ metodeBayarJual: 'QRIS' }, linkedMap), 'EWALLET');
+  assert.equal(getStockPaymentMethod({ metodeBayarJual: 'Cash / Tunai' }, linkedMap), 'CASH');
+  assert.equal(getStockPaymentMethod({ metodeBayarJual: 'Transfer BCA' }, linkedMap), 'TRANSFER');
+  assert.equal(getStockPaymentMethod({ sourcePurchaseId: 'p-1' }, linkedMap), 'TRANSFER');
+
+  // Expense payment methods
+  assert.equal(
+    getExpensePaymentMethod({ kategori: '-', tipe: 'TAMBAH_SALDO' }, 'CASH'),
+    'TAMBAH_SALDO'
+  );
+  assert.equal(getExpensePaymentMethod({ kategori: '-', tipe: 'KELUAR' }, 'CASH'), 'CASH');
+  assert.equal(getExpensePaymentMethod({ kategori: 'TRANSFER' }, 'BEKASI'), 'TRANSFER');
+  assert.equal(getExpensePaymentMethod({ kategori: 'CASH' }, 'BEKASI'), 'CASH');
+
+  // Catatan Masak payment method (keterangan first, batch fallback)
+  const batchMap = new Map([['1', new Set<'CASH' | 'TRANSFER' | 'CAMPURAN'>(['TRANSFER'])]]);
+  assert.equal(
+    getCatatanPaymentMethod({ kodeMasak: '1', keterangan: 'Bayar cash', pembeli: 'Ani' }, batchMap),
+    'CASH'
+  );
+  assert.equal(
+    getCatatanPaymentMethod({ kodeMasak: '1', keterangan: 'Batch 1', pembeli: 'Budi' }, batchMap),
+    'TRANSFER'
+  );
+});
+
+test('all date formatters and monthly report labels use numeric DD/MM/YYYY and MM/YYYY format', () => {
+  assert.equal(formatDateID('2026-12-01'), '01/12/2026');
+  assert.equal(formatDateID('2026-12-01T14:30:00Z'), '01/12/2026');
+  assert.equal(formatDateID('1 Des 2026'), '01/12/2026');
+  assert.equal(formatDateID('1-12-2026'), '01/12/2026');
+  assert.equal(formatDateID(''), '-');
+  assert.equal(formatShortDateID('2026-12-01'), '01/12/2026');
+  assert.equal(formatShortDateID('2026-01-05'), '05/01/2026');
+  assert.equal(ddmmyyyyToISO('01/12/2026'), '2026-12-01');
+
+  const base = createInitialLedgerState();
+  const report = computeMonthlyFinancialReport({
+    ...base,
+    purchases: [
+      {
+        ...SEED_PURCHASES[0],
+        id: 'p-fmt-1',
+        tanggal: '2026-12-01',
+        nominalJualOP: 1000000,
+      },
+    ],
+  });
+  assert.ok(report.rows.some((r) => r.monthKey === '2026-12' && r.label === '12/2026'));
 });
 

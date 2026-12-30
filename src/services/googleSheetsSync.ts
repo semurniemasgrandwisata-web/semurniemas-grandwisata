@@ -17,6 +17,7 @@ import {
   parseExpenseSheetRows,
   repairStockItem,
   resolveStockStatusAndBuyer,
+  sortRowsByDateAsc,
 } from '../utils/calculations';
 
 export interface DriveSpreadsheetFile {
@@ -333,7 +334,7 @@ function parsePurchasesRows(rows: string[][]): {
     });
   }
   return {
-    items: out,
+    items: sortRowsByDateAsc(out, (p) => p.tanggal),
     headerRowNumber: (matched ? rowIndex : 0) + 1,
     skippedRows,
     detectedColumns,
@@ -445,7 +446,7 @@ function parseCatatanRows(rows: string[][]): {
     });
   }
   return {
-    items: out,
+    items: sortRowsByDateAsc(out, (c) => c.tanggal),
     headerRowNumber: (matched ? rowIndex : 0) + 1,
     skippedRows,
     detectedColumns,
@@ -672,9 +673,8 @@ export function parseStockRows(
       })
     );
   }
-  out.sort((a, b) => a.no - b.no || a.tanggalBeli.localeCompare(b.tanggalBeli));
   return {
-    items: out,
+    items: sortRowsByDateAsc(out, (s) => s.tanggalBeli),
     headerRowNumber: (matched ? rowIndex : 0) + 1,
     skippedRows,
     detectedColumns,
@@ -962,6 +962,7 @@ export async function pushLedgerToSpreadsheet(
   const qTitle = (t: string) => `'${t.replace(/'/g, "''")}'`;
 
   if (mapping.rekapan) {
+    const sortedPurchases = sortRowsByDateAsc(state.purchases, (p) => p.tanggal);
     rangesToClear.push(`${qTitle(mapping.rekapan)}!A1:Q5000`);
     dataToWrite.push({
       range: `${qTitle(mapping.rekapan)}!A1`,
@@ -985,7 +986,7 @@ export async function pushLedgerToSpreadsheet(
           'NOMOR REKENING',
           'REKENING PENGIRIM',
         ],
-        ...state.purchases.map((p) => [
+        ...sortedPurchases.map((p) => [
           p.no,
           formatDateID(p.tanggal),
           p.kode,
@@ -1006,10 +1007,11 @@ export async function pushLedgerToSpreadsheet(
         ]),
       ],
     });
-    summary.push(`${mapping.rekapan}: ${state.purchases.length} baris`);
+    summary.push(`${mapping.rekapan}: ${sortedPurchases.length} baris`);
   }
 
   if (mapping.catatan) {
+    const sortedCatatan = sortRowsByDateAsc(state.catatanMasak, (c) => c.tanggal);
     rangesToClear.push(`${qTitle(mapping.catatan)}!A1:N5000`);
     dataToWrite.push({
       range: `${qTitle(mapping.catatan)}!A1`,
@@ -1030,7 +1032,7 @@ export async function pushLedgerToSpreadsheet(
           'PEMBELI',
           'KETERANGAN',
         ],
-        ...state.catatanMasak.map((c) => [
+        ...sortedCatatan.map((c) => [
           c.no,
           formatDateID(c.tanggal),
           c.kodeMasak,
@@ -1048,11 +1050,12 @@ export async function pushLedgerToSpreadsheet(
         ]),
       ],
     });
-    summary.push(`${mapping.catatan}: ${state.catatanMasak.length} baris`);
+    summary.push(`${mapping.catatan}: ${sortedCatatan.length} baris`);
   }
 
   const pushStock = (title: string | null, items: StockItem[]) => {
     if (!title) return;
+    const sortedItems = sortRowsByDateAsc(items, (s) => s.tanggalBeli);
     rangesToClear.push(`${qTitle(title)}!A1:R5000`);
     dataToWrite.push({
       range: `${qTitle(title)}!A1`,
@@ -1077,7 +1080,7 @@ export async function pushLedgerToSpreadsheet(
           'METODE BAYAR',
           'NOMOR NOTA',
         ],
-        ...items.map((s) => [
+        ...sortedItems.map((s) => [
           s.no,
           formatDateID(s.tanggalBeli),
           s.kode,
@@ -1099,7 +1102,7 @@ export async function pushLedgerToSpreadsheet(
         ]),
       ],
     });
-    summary.push(`${title}: ${items.length} baris`);
+    summary.push(`${title}: ${sortedItems.length} baris`);
   };
 
   pushStock(mapping.stockLM, state.stockLM);
@@ -1107,13 +1110,14 @@ export async function pushLedgerToSpreadsheet(
 
   const pushExpense = (title: string | null, items: ExpenseEntry[], target: 'CASH' | 'BEKASI') => {
     if (!title) return;
+    const sortedItems = sortRowsByDateAsc(items, (e) => e.tanggal);
     if (target === 'CASH') {
       rangesToClear.push(`${qTitle(title)}!A1:H5000`);
       dataToWrite.push({
         range: `${qTitle(title)}!A1`,
         values: [
           ['NO', 'TANGGAL', 'KODE NOTA', 'TIPE', 'KETERANGAN', 'SUMBER', 'NOMINAL', 'CATATAN'],
-          ...items.map((e) => [
+          ...sortedItems.map((e) => [
             e.no,
             formatDateID(e.tanggal),
             e.kodeNota,
@@ -1141,7 +1145,7 @@ export async function pushLedgerToSpreadsheet(
             'NOMINAL',
             'CATATAN',
           ],
-          ...items.map((e) => [
+          ...sortedItems.map((e) => [
             e.no,
             formatDateID(e.tanggal),
             e.kodeNota,
@@ -1155,7 +1159,7 @@ export async function pushLedgerToSpreadsheet(
         ],
       });
     }
-    summary.push(`${title}: ${items.length} baris`);
+    summary.push(`${title}: ${sortedItems.length} baris`);
   };
 
   pushExpense(mapping.cash, state.pengeluaranCash, 'CASH');
