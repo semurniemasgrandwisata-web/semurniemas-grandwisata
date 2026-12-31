@@ -28,8 +28,35 @@ service cloud.firestore {
       return isSignedIn() && request.auth.token.email_verified == true;
     }
 
+    function hasValidEmailClaim() {
+      return ('email' in request.auth.token)
+        && request.auth.token.email is string
+        && request.auth.token.email.size() >= 3
+        && request.auth.token.email.size() <= 128;
+    }
+
+    function currentUserEmail() {
+      return request.auth.token.email.lower();
+    }
+
+    function currentUserEmailKey() {
+      return currentUserEmail().replace('[^a-z0-9]', '_');
+    }
+
     function isOwner(userId) {
       return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    // Master Gate for shared workspace access: owner OR verified email explicitly listed by owner
+    function isInvitedMember(userId) {
+      return hasValidEmailClaim()
+        && exists(/databases/$(database)/documents/users/$(userId)/allowedEmails/$(currentUserEmailKey()))
+        && get(/databases/$(database)/documents/users/$(userId)/allowedEmails/$(currentUserEmailKey())).data.email == currentUserEmail()
+        && get(/databases/$(database)/documents/users/$(userId)/allowedEmails/$(currentUserEmailKey())).data.ownerId == userId;
+    }
+
+    function canAccessWorkspace(userId) {
+      return isVerifiedUser() && (request.auth.uid == userId || isInvitedMember(userId));
     }
 
     function isOptString(data, key, maxLen) {
@@ -77,6 +104,32 @@ service cloud.firestore {
         && isStr(data, 'email', 254) && data.email.size() >= 3
         && isStr(data, 'displayName', 120)
         && isOptString(data, 'photoURL', 500)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAllowedEmailMember(data, userId, emailKey) {
+      return data.keys().hasAll(['ownerId', 'email', 'emailKey', 'role', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'email', 'emailKey', 'role', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == userId && isValidId(data.ownerId)
+        && isStr(data, 'email', 128) && data.email.size() >= 5
+        && data.email.lower() == data.email
+        && data.emailKey is string && data.emailKey == emailKey && isValidId(data.emailKey)
+        && data.email.replace('[^a-z0-9]', '_') == emailKey
+        && data.role == 'editor'
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWorkspaceInvite(data, ownerUid, emailKey) {
+      return data.keys().hasAll(['ownerId', 'ownerEmail', 'invitedEmail', 'role', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'ownerEmail', 'invitedEmail', 'role', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == ownerUid && isValidId(data.ownerId)
+        && isStr(data, 'ownerEmail', 128) && data.ownerEmail.size() >= 5
+        && isStr(data, 'invitedEmail', 128) && data.invitedEmail.size() >= 5
+        && data.invitedEmail.lower() == data.invitedEmail
+        && data.invitedEmail.replace('[^a-z0-9]', '_') == emailKey
+        && data.role == 'editor'
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -242,10 +295,36 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    // ---- Private Invite Lookup Pointer (no list / no email enumeration) ----
+    match /workspaceInvites/{emailKey} {
+      allow get: if isVerifiedUser()
+        && isValidId(emailKey)
+        && hasValidEmailClaim()
+        && (
+          (emailKey == currentUserEmailKey() && (resource == null || existing().invitedEmail == currentUserEmail()))
+          || (resource != null && existing().ownerId == request.auth.uid)
+        );
+      allow create: if isVerifiedUser()
+        && isValidId(emailKey)
+        && isValidWorkspaceInvite(incoming(), request.auth.uid, emailKey)
+        && hasImmutableCreateMeta(incoming(), request.auth.uid)
+        && existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)/allowedEmails/$(emailKey));
+      allow update: if isVerifiedUser()
+        && isValidId(emailKey)
+        && isValidWorkspaceInvite(incoming(), request.auth.uid, emailKey)
+        && existing().ownerId == request.auth.uid
+        && hasValidUpdateMeta(request.auth.uid)
+        && incoming().diff(existing()).affectedKeys().hasOnly(['ownerEmail', 'updatedAt'])
+        && existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)/allowedEmails/$(emailKey));
+      allow delete: if isVerifiedUser()
+        && isValidId(emailKey)
+        && existing().ownerId == request.auth.uid;
+    }
+
     // ---- Scoped Tenant Subcollections ----
     match /users/{userId} {
 
-      // Isolated PII private profile
+      // Isolated PII private profile (strictly owner only)
       match /private/{profileId} {
         allow get: if isOwner(userId) && isValidId(profileId);
         allow create: if isOwner(userId) && isValidId(profileId)
@@ -258,13 +337,36 @@ service cloud.firestore {
         allow delete: if isOwner(userId) && isValidId(profileId);
       }
 
-      // Per-user settings (Asumsi Masak + linked spreadsheet metadata)
+      // Owner-managed allowlist for secondary Gmail accounts
+      match /allowedEmails/{emailKey} {
+        allow get: if isVerifiedUser()
+          && isValidId(emailKey)
+          && (
+            request.auth.uid == userId
+            || (hasValidEmailClaim() && emailKey == currentUserEmailKey() && (resource == null || existing().email == currentUserEmail()))
+          );
+        allow list: if isOwner(userId) && existing().ownerId == userId;
+        allow create: if isOwner(userId)
+          && isValidId(emailKey)
+          && isValidAllowedEmailMember(incoming(), userId, emailKey)
+          && hasImmutableCreateMeta(incoming(), userId);
+        allow update: if isOwner(userId)
+          && isValidId(emailKey)
+          && isValidAllowedEmailMember(incoming(), userId, emailKey)
+          && hasValidUpdateMeta(userId)
+          && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'updatedAt']);
+        allow delete: if isOwner(userId)
+          && isValidId(emailKey)
+          && existing().ownerId == userId;
+      }
+
+      // Workspace settings (Asumsi Masak + linked spreadsheet metadata)
       match /meta/{settingId} {
-        allow get: if isOwner(userId) && isValidId(settingId);
-        allow create: if isOwner(userId) && isValidId(settingId)
+        allow get: if canAccessWorkspace(userId) && isValidId(settingId);
+        allow create: if canAccessWorkspace(userId) && isValidId(settingId)
           && isValidLedgerSettings(incoming(), userId)
           && hasImmutableCreateMeta(incoming(), userId);
-        allow update: if isOwner(userId) && isValidId(settingId)
+        allow update: if canAccessWorkspace(userId) && isValidId(settingId)
           && isValidLedgerSettings(incoming(), userId)
           && hasValidUpdateMeta(userId)
           && incoming().diff(existing()).affectedKeys().hasOnly([
@@ -276,12 +378,12 @@ service cloud.firestore {
 
       // Sheet 1: Rekapan Pembelian Emas
       match /purchases/{purchaseId} {
-        allow get: if isOwner(userId) && isValidId(purchaseId) && (resource == null || existing().ownerId == userId);
-        allow list: if isOwner(userId) && existing().ownerId == userId;
-        allow create: if isOwner(userId) && isValidId(purchaseId)
+        allow get: if canAccessWorkspace(userId) && isValidId(purchaseId) && (resource == null || existing().ownerId == userId);
+        allow list: if canAccessWorkspace(userId) && existing().ownerId == userId;
+        allow create: if canAccessWorkspace(userId) && isValidId(purchaseId)
           && isValidGoldPurchase(incoming(), userId)
           && hasImmutableCreateMeta(incoming(), userId);
-        allow update: if isOwner(userId) && isValidId(purchaseId)
+        allow update: if canAccessWorkspace(userId) && isValidId(purchaseId)
           && isValidGoldPurchase(incoming(), userId)
           && hasValidUpdateMeta(userId)
           && incoming().diff(existing()).affectedKeys().hasOnly([
@@ -290,17 +392,17 @@ service cloud.firestore {
             'nominalJualOP', 'kodeMasak', 'bank', 'namaRekening', 'nomorRekening',
             'rekeningPengirim', 'updatedAt'
           ]);
-        allow delete: if isOwner(userId) && isValidId(purchaseId) && existing().ownerId == userId;
+        allow delete: if canAccessWorkspace(userId) && isValidId(purchaseId) && existing().ownerId == userId;
       }
 
       // Sheet 3: Catatan Masak
       match /catatanMasak/{entryId} {
-        allow get: if isOwner(userId) && isValidId(entryId) && (resource == null || existing().ownerId == userId);
-        allow list: if isOwner(userId) && existing().ownerId == userId;
-        allow create: if isOwner(userId) && isValidId(entryId)
+        allow get: if canAccessWorkspace(userId) && isValidId(entryId) && (resource == null || existing().ownerId == userId);
+        allow list: if canAccessWorkspace(userId) && existing().ownerId == userId;
+        allow create: if canAccessWorkspace(userId) && isValidId(entryId)
           && isValidCatatanMasak(incoming(), userId)
           && hasImmutableCreateMeta(incoming(), userId);
-        allow update: if isOwner(userId) && isValidId(entryId)
+        allow update: if canAccessWorkspace(userId) && isValidId(entryId)
           && isValidCatatanMasak(incoming(), userId)
           && hasValidUpdateMeta(userId)
           && incoming().diff(existing()).affectedKeys().hasOnly([
@@ -308,17 +410,17 @@ service cloud.firestore {
             'susutPersen', 'modalEmas', 'biayaMasak', 'hargaJualPerGram', 'totalPenjualan',
             'labaBersih', 'pembeli', 'keterangan', 'updatedAt'
           ]);
-        allow delete: if isOwner(userId) && isValidId(entryId) && existing().ownerId == userId;
+        allow delete: if canAccessWorkspace(userId) && isValidId(entryId) && existing().ownerId == userId;
       }
 
       // Sheet 4: Stock LM
       match /stockLM/{itemId} {
-        allow get: if isOwner(userId) && isValidId(itemId) && (resource == null || existing().ownerId == userId);
-        allow list: if isOwner(userId) && existing().ownerId == userId;
-        allow create: if isOwner(userId) && isValidId(itemId)
+        allow get: if canAccessWorkspace(userId) && isValidId(itemId) && (resource == null || existing().ownerId == userId);
+        allow list: if canAccessWorkspace(userId) && existing().ownerId == userId;
+        allow create: if canAccessWorkspace(userId) && isValidId(itemId)
           && isValidStockItem(incoming(), userId, 'LM')
           && hasImmutableCreateMeta(incoming(), userId);
-        allow update: if isOwner(userId) && isValidId(itemId)
+        allow update: if canAccessWorkspace(userId) && isValidId(itemId)
           && isValidStockItem(incoming(), userId, 'LM')
           && hasValidUpdateMeta(userId)
           && incoming().diff(existing()).affectedKeys().hasOnly([
@@ -328,17 +430,17 @@ service cloud.firestore {
             'namaPembeli', 'metodeBayarJual', 'nomorNotaJual', 'laba',
             'sourcePurchaseId', 'updatedAt'
           ]);
-        allow delete: if isOwner(userId) && isValidId(itemId) && existing().ownerId == userId;
+        allow delete: if canAccessWorkspace(userId) && isValidId(itemId) && existing().ownerId == userId;
       }
 
       // Sheet 5: Stock Silver King
       match /stockSilver/{itemId} {
-        allow get: if isOwner(userId) && isValidId(itemId) && (resource == null || existing().ownerId == userId);
-        allow list: if isOwner(userId) && existing().ownerId == userId;
-        allow create: if isOwner(userId) && isValidId(itemId)
+        allow get: if canAccessWorkspace(userId) && isValidId(itemId) && (resource == null || existing().ownerId == userId);
+        allow list: if canAccessWorkspace(userId) && existing().ownerId == userId;
+        allow create: if canAccessWorkspace(userId) && isValidId(itemId)
           && isValidStockItem(incoming(), userId, 'SILVER')
           && hasImmutableCreateMeta(incoming(), userId);
-        allow update: if isOwner(userId) && isValidId(itemId)
+        allow update: if canAccessWorkspace(userId) && isValidId(itemId)
           && isValidStockItem(incoming(), userId, 'SILVER')
           && hasValidUpdateMeta(userId)
           && incoming().diff(existing()).affectedKeys().hasOnly([
@@ -348,41 +450,41 @@ service cloud.firestore {
             'namaPembeli', 'metodeBayarJual', 'nomorNotaJual', 'laba',
             'sourcePurchaseId', 'updatedAt'
           ]);
-        allow delete: if isOwner(userId) && isValidId(itemId) && existing().ownerId == userId;
+        allow delete: if canAccessWorkspace(userId) && isValidId(itemId) && existing().ownerId == userId;
       }
 
       // Sheet 6: Pengeluaran Cash
       match /pengeluaranCash/{expenseId} {
-        allow get: if isOwner(userId) && isValidId(expenseId) && (resource == null || existing().ownerId == userId);
-        allow list: if isOwner(userId) && existing().ownerId == userId;
-        allow create: if isOwner(userId) && isValidId(expenseId)
+        allow get: if canAccessWorkspace(userId) && isValidId(expenseId) && (resource == null || existing().ownerId == userId);
+        allow list: if canAccessWorkspace(userId) && existing().ownerId == userId;
+        allow create: if canAccessWorkspace(userId) && isValidId(expenseId)
           && isValidExpenseEntry(incoming(), userId)
           && hasImmutableCreateMeta(incoming(), userId);
-        allow update: if isOwner(userId) && isValidId(expenseId)
+        allow update: if canAccessWorkspace(userId) && isValidId(expenseId)
           && isValidExpenseEntry(incoming(), userId)
           && hasValidUpdateMeta(userId)
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'no', 'tanggal', 'kodeNota', 'kategori', 'tipe', 'keterangan',
             'penerima', 'nominal', 'catatan', 'updatedAt'
           ]);
-        allow delete: if isOwner(userId) && isValidId(expenseId) && existing().ownerId == userId;
+        allow delete: if canAccessWorkspace(userId) && isValidId(expenseId) && existing().ownerId == userId;
       }
 
       // Sheet 7: Pengeluaran Bekasi
       match /pengeluaranBekasi/{expenseId} {
-        allow get: if isOwner(userId) && isValidId(expenseId) && (resource == null || existing().ownerId == userId);
-        allow list: if isOwner(userId) && existing().ownerId == userId;
-        allow create: if isOwner(userId) && isValidId(expenseId)
+        allow get: if canAccessWorkspace(userId) && isValidId(expenseId) && (resource == null || existing().ownerId == userId);
+        allow list: if canAccessWorkspace(userId) && existing().ownerId == userId;
+        allow create: if canAccessWorkspace(userId) && isValidId(expenseId)
           && isValidExpenseEntry(incoming(), userId)
           && hasImmutableCreateMeta(incoming(), userId);
-        allow update: if isOwner(userId) && isValidId(expenseId)
+        allow update: if canAccessWorkspace(userId) && isValidId(expenseId)
           && isValidExpenseEntry(incoming(), userId)
           && hasValidUpdateMeta(userId)
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'no', 'tanggal', 'kodeNota', 'kategori', 'tipe', 'keterangan',
             'penerima', 'banyaknya', 'hargaSatuan', 'nominal', 'catatan', 'updatedAt'
           ]);
-        allow delete: if isOwner(userId) && isValidId(expenseId) && existing().ownerId == userId;
+        allow delete: if canAccessWorkspace(userId) && isValidId(expenseId) && existing().ownerId == userId;
       }
 
       // Saved AI summaries (document analysis & live search results)

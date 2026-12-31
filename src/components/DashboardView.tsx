@@ -7,7 +7,6 @@ import {
   CalendarRange,
   Coins,
   Flame,
-  Plus,
   Receipt,
   ReceiptText,
   Scale,
@@ -46,7 +45,6 @@ import {
   getTodayISO,
 } from '../utils/formatters';
 import { LiquidPill } from './LiquidPill';
-import { MagneticButton } from './MagneticButton';
 import { ScrollReveal } from './ScrollReveal';
 
 interface DashboardViewProps {
@@ -195,17 +193,10 @@ export function DashboardView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <MagneticButton
-            onClick={() => onOpenModal({ type: 'add_rekapan' })}
-            className="inline-flex h-8 items-center gap-1 rounded-full bg-gradient-to-b from-[#E0B144] to-[#B07E14] px-3.5 text-[12px] font-bold text-[#141008] shadow-[0_6px_18px_-4px_rgba(224,177,68,0.45),inset_0_1px_0_rgba(255,248,220,0.55)] hover:from-[#ECC157] hover:to-[#BF8918]"
-          >
-            <Plus className="h-3.5 w-3.5 stroke-[2.5]" />
-            Pembelian
-          </MagneticButton>
           <button
             type="button"
             onClick={() => onSelectSheet('laporan')}
-            className="inline-flex h-8 items-center gap-1 rounded-full border border-[#E6C678]/32 bg-white/6 px-3.5 text-[12px] font-bold text-[#F5D37F] backdrop-blur-md transition hover:border-[#F2CF78]/50 hover:bg-white/12"
+            className="inline-flex h-8 items-center gap-1 rounded-full border border-[#E6C678]/32 bg-white/10 px-3.5 text-[12px] font-bold text-[#F5D37F] transition hover:border-[#F2CF78]/50 hover:bg-white/16"
           >
             Laporan Laba Rugi
             <ArrowRight className="h-3.5 w-3.5" />
@@ -658,12 +649,11 @@ export function DashboardView({
                       formatter={(val: unknown) => [formatRupiah(Number(val) || 0), 'Nominal Beli']}
                       cursor={{ fill: 'rgba(242,207,120,0.08)' }}
                       contentStyle={{
-                        backgroundColor: 'rgba(14,17,22,0.92)',
+                        backgroundColor: 'rgba(14,17,22,0.95)',
                         border: '1px solid rgba(226,194,122,0.35)',
                         borderRadius: '10px',
                         color: '#FCF6E6',
                         fontSize: '12px',
-                        backdropFilter: 'blur(12px)',
                       }}
                       itemStyle={{ color: '#F4D078' }}
                       labelStyle={{ color: '#EAE2D0', fontWeight: 700, marginBottom: '2px' }}
@@ -673,6 +663,7 @@ export function DashboardView({
                       fill="url(#goldBarGradV35)"
                       radius={[7, 7, 0, 0]}
                       maxBarSize={44}
+                      isAnimationActive={false}
                     />
                   </BarChart>
                 </ResponsiveContainer>
@@ -720,12 +711,11 @@ export function DashboardView({
                         chartMetric === 'berat' ? 'Berat Bersih' : 'Jumlah Baris',
                       ]}
                       contentStyle={{
-                        backgroundColor: 'rgba(14,17,22,0.92)',
+                        backgroundColor: 'rgba(14,17,22,0.95)',
                         border: '1px solid rgba(226,194,122,0.35)',
                         borderRadius: '10px',
                         color: '#FCF6E6',
                         fontSize: '12px',
-                        backdropFilter: 'blur(12px)',
                       }}
                       itemStyle={{ color: chartMetric === 'berat' ? '#F4D078' : '#6EE7B7' }}
                       labelStyle={{ color: '#EAE2D0', fontWeight: 700, marginBottom: '2px' }}
@@ -737,6 +727,7 @@ export function DashboardView({
                       strokeWidth={2.5}
                       fill="url(#emeraldAreaV35)"
                       activeDot={{ r: 5, strokeWidth: 0 }}
+                      isAnimationActive={false}
                     />
                   </AreaChart>
                 </ResponsiveContainer>
@@ -764,6 +755,7 @@ export function DashboardView({
                       outerRadius={78}
                       paddingAngle={2.5}
                       stroke="rgba(14,17,22,0.65)"
+                      isAnimationActive={false}
                     >
                       {m.categoryBreakdown.map((entry, idx) => (
                         <Cell key={entry.kategori} fill={PIE_COLORS[idx % PIE_COLORS.length]} />
@@ -852,20 +844,6 @@ export function DashboardView({
                 </div>
               </div>
             </div>
-            <div className="mt-4 flex items-center gap-2">
-              <MagneticButton
-                onClick={() => onOpenModal({ type: 'buy_lm' })}
-                className="flex-1 rounded-full bg-[#16794B]/90 px-3 py-2 text-[12px] font-bold text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.2)] hover:bg-[#198E57]"
-              >
-                +Beli LM
-              </MagneticButton>
-              <MagneticButton
-                onClick={() => onOpenModal({ type: 'sell_lm' })}
-                className="flex-1 rounded-full bg-gradient-to-b from-[#E0B144] to-[#B07E14] px-3 py-2 text-[12px] font-bold text-[#141008] hover:from-[#ECC157] hover:to-[#BF8918]"
-              >
-                +Jual LM
-              </MagneticButton>
-            </div>
           </div>
 
           {/* Stock Silver King Vault */}
@@ -905,20 +883,6 @@ export function DashboardView({
                   </p>
                 </div>
               </div>
-            </div>
-            <div className="mt-4 flex items-center gap-2">
-              <MagneticButton
-                onClick={() => onOpenModal({ type: 'buy_silver' })}
-                className="flex-1 rounded-full bg-[#16794B]/90 px-3 py-2 text-[12px] font-bold text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.2)] hover:bg-[#198E57]"
-              >
-                +Beli Silver
-              </MagneticButton>
-              <MagneticButton
-                onClick={() => onOpenModal({ type: 'sell_silver' })}
-                className="flex-1 rounded-full bg-gradient-to-b from-[#E0B144] to-[#B07E14] px-3 py-2 text-[12px] font-bold text-[#141008] hover:from-[#ECC157] hover:to-[#BF8918]"
-              >
-                +Jual Silver
-              </MagneticButton>
             </div>
           </div>
 
@@ -972,12 +936,6 @@ export function DashboardView({
               >
                 Simulasi Asumsi
               </button>
-              <MagneticButton
-                onClick={() => onOpenModal({ type: 'add_catatan' })}
-                className="flex-1 rounded-full border border-[#E6BC5A]/45 bg-gradient-to-b from-[#3A2D17]/95 to-[#1B150B]/95 px-3 py-2 text-[12px] font-bold text-[#F5D37F] hover:from-[#4A391E] hover:to-[#241C0E]"
-              >
-                + Catatan Masak
-              </MagneticButton>
             </div>
           </div>
         </div>
@@ -1150,18 +1108,6 @@ export function DashboardView({
               >
                 Rincian
               </button>
-              <MagneticButton
-                onClick={() => onOpenModal({ type: 'add_cash_saldo' })}
-                className="rounded-full bg-[#16794B]/90 px-3 py-1.5 text-[12px] font-bold text-white hover:bg-[#198E57]"
-              >
-                + Saldo
-              </MagneticButton>
-              <MagneticButton
-                onClick={() => onOpenModal({ type: 'add_cash' })}
-                className="rounded-full bg-gradient-to-b from-[#E0B144] to-[#B07E14] px-3 py-1.5 text-[12px] font-bold text-[#141008] hover:from-[#ECC157] hover:to-[#BF8918]"
-              >
-                + Tambah
-              </MagneticButton>
             </div>
           </div>
 
@@ -1187,12 +1133,6 @@ export function DashboardView({
               >
                 Rincian
               </button>
-              <MagneticButton
-                onClick={() => onOpenModal({ type: 'add_bekasi' })}
-                className="rounded-full bg-gradient-to-b from-[#E0B144] to-[#B07E14] px-3 py-1.5 text-[12px] font-bold text-[#141008] hover:from-[#ECC157] hover:to-[#BF8918]"
-              >
-                + Tambah
-              </MagneticButton>
             </div>
           </div>
         </div>

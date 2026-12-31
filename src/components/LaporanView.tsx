@@ -258,9 +258,9 @@ export function LaporanView({ state }: { state: LedgerState }) {
                       contentStyle={{ backgroundColor: '#16120B', border: 'none', borderRadius: '10px', color: '#FCF6E6', fontSize: '12px' }}
                     />
                     <Legend wrapperStyle={{ fontSize: '12px' }} />
-                    <Bar dataKey="Pendapatan" name="Pendapatan" fill="#B88719" radius={[5, 5, 0, 0]} maxBarSize={42} />
-                    <Bar dataKey="Pengeluaran" name="Biaya Operasional" fill="#B91C1C" radius={[5, 5, 0, 0]} maxBarSize={42} />
-                    <Bar dataKey="LabaBersih" name="Laba Bersih" fill="#16794B" radius={[5, 5, 0, 0]} maxBarSize={42} />
+                    <Bar dataKey="Pendapatan" name="Pendapatan" fill="#B88719" radius={[5, 5, 0, 0]} maxBarSize={42} isAnimationActive={false} />
+                    <Bar dataKey="Pengeluaran" name="Biaya Operasional" fill="#B91C1C" radius={[5, 5, 0, 0]} maxBarSize={42} isAnimationActive={false} />
+                    <Bar dataKey="LabaBersih" name="Laba Bersih" fill="#16794B" radius={[5, 5, 0, 0]} maxBarSize={42} isAnimationActive={false} />
                   </BarChart>
                 </ResponsiveContainer>
               )}

@@ -48,126 +48,115 @@
 
 .architectural-backdrop-photo {
   position: absolute;
-  inset: -1.5%;
-  width: 103%;
-  height: 103%;
+  inset: 0;
+  width: 100%;
+  height: 100%;
   object-fit: cover;
-  object-position: center 44%;
-  filter: blur(2px) saturate(1.08) brightness(0.74) contrast(1.06);
-  opacity: 0.9;
-  transform: translate3d(0, 0, 0) scale(1.015);
-  will-change: transform;
+  object-position: center 48%;
+  filter: brightness(0.72) contrast(1.04);
+  opacity: 0.92;
 }
 
 .architectural-backdrop-scrim {
   position: absolute;
   inset: 0;
   background:
-    /* Dusk steel-blue glass reflection from upper facade windows */
-    radial-gradient(ellipse 68% 48% at 86% -4%, rgba(86, 124, 168, 0.24), transparent 64%),
-    /* Warm 24K brushed gold ambient light reflecting signage emblem */
-    radial-gradient(ellipse 46% 38% at 22% 18%, rgba(218, 174, 72, 0.14), transparent 62%),
-    /* Recessed golden soffit downlight glow at bottom */
-    radial-gradient(ellipse 75% 32% at 52% 102%, rgba(212, 166, 68, 0.12), transparent 64%),
-    /* Balanced vignette so the storefront photo stays clearly recognizable while text stays crisp */
+    /* Deep twilight blue ambient tint echoing the night sky above the sign */
+    radial-gradient(ellipse 68% 46% at 72% -4%, rgba(56, 98, 168, 0.20), transparent 64%),
+    /* Warm 24K brushed gold ambient glow echoing the illuminated emblem */
+    radial-gradient(ellipse 46% 38% at 24% 46%, rgba(224, 178, 68, 0.14), transparent 62%),
+    /* Recessed warm downlight glow along bottom edge */
+    radial-gradient(ellipse 75% 30% at 50% 102%, rgba(212, 166, 68, 0.12), transparent 64%),
+    /* Balanced vignette so the signage stays vivid while dashboard cards stay crisp */
     linear-gradient(
       180deg,
-      rgba(9, 12, 18, 0.34) 0%,
-      rgba(10, 12, 16, 0.44) 50%,
-      rgba(12, 10, 8, 0.56) 100%
+      rgba(7, 10, 16, 0.30) 0%,
+      rgba(8, 10, 14, 0.42) 52%,
+      rgba(10, 8, 6, 0.56) 100%
     );
 }
 
-/* Smoked architectural glass surface tokens */
+/* Smoked architectural glass surface tokens (lightweight single-pass blur for smooth performance) */
 .glass-sidebar {
-  background: linear-gradient(180deg, rgba(10, 12, 16, 0.78) 0%, rgba(12, 11, 9, 0.84) 100%);
-  backdrop-filter: blur(12px) saturate(130%);
-  -webkit-backdrop-filter: blur(12px) saturate(130%);
+  background: linear-gradient(180deg, rgba(10, 12, 16, 0.84) 0%, rgba(12, 11, 9, 0.88) 100%);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
   border-right: 1px solid rgba(226, 194, 122, 0.22);
-  box-shadow: 12px 0 38px -20px rgba(0, 0, 0, 0.72);
+  box-shadow: 10px 0 28px -18px rgba(0, 0, 0, 0.65);
 }
 
 .glass-header {
-  background: rgba(12, 15, 20, 0.62);
-  backdrop-filter: blur(10px) saturate(130%);
-  -webkit-backdrop-filter: blur(10px) saturate(130%);
+  background: rgba(12, 15, 20, 0.72);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
   border-bottom: 1px solid rgba(226, 194, 122, 0.22);
-  box-shadow: 0 10px 30px -18px rgba(0, 0, 0, 0.62), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  box-shadow: 0 8px 22px -16px rgba(0, 0, 0, 0.58), inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }
 
 .glass-card {
-  background: linear-gradient(155deg, rgba(22, 27, 36, 0.54) 0%, rgba(12, 14, 19, 0.64) 100%);
-  backdrop-filter: blur(10px) saturate(130%);
-  -webkit-backdrop-filter: blur(10px) saturate(130%);
+  background: linear-gradient(155deg, rgba(20, 25, 34, 0.66) 0%, rgba(12, 14, 19, 0.74) 100%);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
   border: 1px solid rgba(226, 194, 122, 0.24);
   box-shadow:
-    0 18px 42px -20px rgba(0, 0, 0, 0.72),
-    inset 0 1px 0 rgba(255, 255, 255, 0.16),
-    inset 0 -1px 0 rgba(0, 0, 0, 0.22);
-  transition: border-color 0.25s ease, box-shadow 0.25s ease, background-color 0.25s ease;
+    0 14px 32px -18px rgba(0, 0, 0, 0.65),
+    inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  transition: border-color 0.2s ease, background-color 0.2s ease;
 }
 
 .glass-card:hover {
   border-color: rgba(242, 207, 120, 0.40);
-  box-shadow:
-    0 20px 46px -18px rgba(0, 0, 0, 0.78),
-    inset 0 1px 0 rgba(255, 244, 212, 0.22);
 }
 
 .glass-hero {
   background: linear-gradient(
     145deg,
-    rgba(36, 28, 16, 0.68) 0%,
-    rgba(14, 17, 22, 0.72) 54%,
-    rgba(20, 28, 39, 0.68) 100%
+    rgba(36, 28, 16, 0.76) 0%,
+    rgba(14, 17, 22, 0.80) 54%,
+    rgba(20, 28, 39, 0.76) 100%
   );
-  backdrop-filter: blur(12px) saturate(135%);
-  -webkit-backdrop-filter: blur(12px) saturate(135%);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
   border: 1px solid rgba(238, 198, 108, 0.42);
   box-shadow:
-    0 24px 54px -20px rgba(0, 0, 0, 0.78),
-    0 0 0 1px rgba(244, 208, 120, 0.08),
-    inset 0 1px 0 rgba(255, 238, 190, 0.30);
+    0 18px 40px -18px rgba(0, 0, 0, 0.72),
+    inset 0 1px 0 rgba(255, 238, 190, 0.26);
 }
 
 .glass-bar {
-  background: linear-gradient(120deg, rgba(20, 24, 32, 0.58) 0%, rgba(14, 16, 20, 0.66) 100%);
-  backdrop-filter: blur(10px) saturate(130%);
-  -webkit-backdrop-filter: blur(10px) saturate(130%);
+  background: linear-gradient(120deg, rgba(20, 24, 32, 0.68) 0%, rgba(14, 16, 20, 0.76) 100%);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
   border: 1px solid rgba(226, 194, 122, 0.25);
   box-shadow:
-    0 12px 32px -18px rgba(0, 0, 0, 0.66),
-    inset 0 1px 0 rgba(255, 255, 255, 0.16);
+    0 10px 26px -16px rgba(0, 0, 0, 0.6),
+    inset 0 1px 0 rgba(255, 255, 255, 0.14);
 }
 
 /* Scroll reveal transition */
 .reveal-section {
   opacity: 0;
-  transform: translateY(14px);
-  transition: opacity 0.45s cubic-bezier(0.22, 1, 0.36, 1),
-    transform 0.45s cubic-bezier(0.22, 1, 0.36, 1);
-  will-change: opacity, transform;
+  transform: translateY(10px);
+  transition: opacity 0.32s cubic-bezier(0.22, 1, 0.36, 1),
+    transform 0.32s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .reveal-section.is-visible {
   opacity: 1;
   transform: translateY(0);
-  will-change: auto;
 }
 
 /* Liquid pill gliding capsule */
 .liquid-pill-thumb {
-  transition: transform 0.38s cubic-bezier(0.22, 1.24, 0.36, 1),
-    width 0.34s cubic-bezier(0.22, 1.15, 0.36, 1),
-    opacity 0.18s ease;
-  will-change: transform, width;
+  transition: transform 0.28s cubic-bezier(0.22, 1.12, 0.36, 1),
+    width 0.26s cubic-bezier(0.22, 1.08, 0.36, 1),
+    opacity 0.16s ease;
 }
 
 .liquid-sidebar-pill {
-  transition: transform 0.36s cubic-bezier(0.22, 1.18, 0.36, 1),
-    height 0.28s cubic-bezier(0.22, 1.12, 0.36, 1),
-    opacity 0.2s ease;
-  will-change: transform, height;
+  transition: transform 0.28s cubic-bezier(0.22, 1.1, 0.36, 1),
+    height 0.24s cubic-bezier(0.22, 1.08, 0.36, 1),
+    opacity 0.16s ease;
 }
 
 .liquid-pill-track::-webkit-scrollbar {

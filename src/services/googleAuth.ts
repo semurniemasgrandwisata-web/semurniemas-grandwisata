@@ -34,26 +34,34 @@ function createWorkspaceProvider(options?: {
   return p;
 }
 
-const provider = createWorkspaceProvider({ selectAccount: true });
+const selectAccountProvider = createWorkspaceProvider({ selectAccount: true });
 
-// Strictly in-memory OAuth access token cache (never stored in localStorage/sessionStorage)
+// Strictly in-memory OAuth access token cache bound to the signed-in email
 const TOKEN_TTL_MS = 55 * 60 * 1000;
 let cachedAccessToken: string | null = null;
+let cachedTokenEmail: string | null = null;
 let cachedTokenExpiresAt = 0;
 let isSigningIn = false;
 
-export function getValidCachedAccessToken(): string | null {
+export function getValidCachedAccessToken(expectedEmail?: string | null): string | null {
   if (!cachedAccessToken) return null;
   if (cachedTokenExpiresAt > 0 && Date.now() >= cachedTokenExpiresAt) {
-    cachedAccessToken = null;
-    cachedTokenExpiresAt = 0;
+    clearCachedAccessToken();
+    return null;
+  }
+  if (
+    expectedEmail &&
+    cachedTokenEmail &&
+    expectedEmail.trim().toLowerCase() !== cachedTokenEmail.trim().toLowerCase()
+  ) {
     return null;
   }
   return cachedAccessToken;
 }
 
-function setCachedAccessToken(token: string | null): void {
+function setCachedAccessToken(token: string | null, email?: string | null): void {
   cachedAccessToken = token;
+  cachedTokenEmail = token && email ? email.trim().toLowerCase() : null;
   cachedTokenExpiresAt = token ? Date.now() + TOKEN_TTL_MS : 0;
 }
 
@@ -62,9 +70,10 @@ export function initGoogleAuth(
 ) {
   return onAuthStateChanged(auth, (user) => {
     if (user) {
-      onAuthState(user, getValidCachedAccessToken(), true);
+      const token = getValidCachedAccessToken(user.email);
+      onAuthState(user, token, true);
     } else if (!isSigningIn) {
-      setCachedAccessToken(null);
+      clearCachedAccessToken();
       onAuthState(null, null, true);
     }
   });
@@ -75,13 +84,22 @@ function formatGoogleAuthError(err: unknown): Error {
     typeof err === 'object' && err !== null && 'code' in err
       ? String((err as { code?: unknown }).code || '')
       : '';
-  const host = typeof window !== 'undefined' ? window.location.hostname || window.location.protocol : '';
+  const host =
+    typeof window !== 'undefined' ? window.location.hostname || window.location.protocol : '';
 
   if (code === 'auth/unauthorized-domain') {
     const hostLabel = host || 'localhost';
     return new Error(
       `Domain "${hostLabel}" ditolak oleh Firebase Auth. Jika baru saja ditambahkan, tekan Ctrl+R atau tutup lalu buka ulang aplikasi. Jika belum, tambahkan "${hostLabel}" di Firebase Console → Authentication → Settings → Authorized domains.`
     );
+  }
+  if (code === 'auth/account-exists-with-different-credential') {
+    return new Error(
+      'Email ini sudah terdaftar dengan metode masuk berbeda. Silakan pilih akun Gmail tersebut kembali.'
+    );
+  }
+  if (code === 'auth/user-disabled') {
+    return new Error('Akun Google ini sedang dinonaktifkan pada sistem autentikasi.');
   }
   if (code === 'auth/popup-blocked') {
     return new Error(
@@ -122,16 +140,19 @@ function formatGoogleAuthError(err: unknown): Error {
   return new Error(code ? `${fallback} (${code})` : fallback);
 }
 
+/**
+ * Signs in with Google and always displays the account chooser so any Gmail can log in.
+ */
 export async function signInWithGoogle(): Promise<{
   user: User;
   accessToken: string | null;
 }> {
   isSigningIn = true;
   try {
-    const result = await signInWithPopup(auth, provider);
+    const result = await signInWithPopup(auth, selectAccountProvider);
     const credential = GoogleAuthProvider.credentialFromResult(result);
     const token = credential?.accessToken ?? null;
-    setCachedAccessToken(token);
+    setCachedAccessToken(token, result.user.email);
     return { user: result.user, accessToken: token };
   } catch (err) {
     throw formatGoogleAuthError(err);
@@ -141,15 +162,27 @@ export async function signInWithGoogle(): Promise<{
 }
 
 /**
- * Returns a valid in-memory Sheets/Drive access token immediately if still fresh,
- * or refreshes it using the signed-in user's login_hint without forcing account selection.
+ * Switches cleanly to a different Gmail account without requiring a manual sign-out first.
+ */
+export async function switchGoogleAccount(): Promise<{
+  user: User;
+  accessToken: string | null;
+}> {
+  clearCachedAccessToken();
+  return signInWithGoogle();
+}
+
+/**
+ * Returns a valid in-memory Sheets/Drive access token for the current account,
+ * or refreshes it. If the user selects a different Gmail account in the popup,
+ * switches cleanly instead of failing with auth/user-mismatch.
  */
 export async function ensureGoogleSheetsAccessToken(loginHint?: string | null): Promise<{
   user: User;
   accessToken: string | null;
 }> {
   const existingUser = auth.currentUser;
-  const cached = getValidCachedAccessToken();
+  const cached = getValidCachedAccessToken(existingUser?.email);
   if (existingUser && cached) {
     return { user: existingUser, accessToken: cached };
   }
@@ -158,7 +191,7 @@ export async function ensureGoogleSheetsAccessToken(loginHint?: string | null): 
   try {
     const hint = loginHint ?? existingUser?.email ?? null;
     const hintProvider = createWorkspaceProvider({
-      selectAccount: !existingUser && !hint,
+      selectAccount: true,
       loginHint: hint,
     });
     const result = existingUser
@@ -166,7 +199,7 @@ export async function ensureGoogleSheetsAccessToken(loginHint?: string | null): 
       : await signInWithPopup(auth, hintProvider);
     const credential = GoogleAuthProvider.credentialFromResult(result);
     const token = credential?.accessToken ?? null;
-    setCachedAccessToken(token);
+    setCachedAccessToken(token, result.user.email);
     return { user: result.user, accessToken: token };
   } catch (err) {
     const code =
@@ -174,11 +207,15 @@ export async function ensureGoogleSheetsAccessToken(loginHint?: string | null): 
         ? String((err as { code?: unknown }).code || '')
         : '';
     if (code === 'auth/user-mismatch' || code === 'auth/requires-recent-login') {
-      const result = await signInWithPopup(auth, provider);
-      const credential = GoogleAuthProvider.credentialFromResult(result);
-      const token = credential?.accessToken ?? null;
-      setCachedAccessToken(token);
-      return { user: result.user, accessToken: token };
+      try {
+        const result = await signInWithPopup(auth, selectAccountProvider);
+        const credential = GoogleAuthProvider.credentialFromResult(result);
+        const token = credential?.accessToken ?? null;
+        setCachedAccessToken(token, result.user.email);
+        return { user: result.user, accessToken: token };
+      } catch (switchErr) {
+        throw formatGoogleAuthError(switchErr);
+      }
     }
     throw formatGoogleAuthError(err);
   } finally {
@@ -187,10 +224,10 @@ export async function ensureGoogleSheetsAccessToken(loginHint?: string | null): 
 }
 
 export function clearCachedAccessToken(): void {
-  setCachedAccessToken(null);
+  setCachedAccessToken(null, null);
 }
 
 export async function signOutGoogle(): Promise<void> {
-  setCachedAccessToken(null);
+  clearCachedAccessToken();
   await signOut(auth);
 }

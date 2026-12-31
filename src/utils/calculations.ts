@@ -869,6 +869,7 @@ export function buildLMStockEntryFromPurchase(
     nominalBeli: purchase.nominal,
     supplier: purchase.namaRekening && purchase.namaRekening !== '-' ? purchase.namaRekening : 'Tunai',
     status: 'TERSEDIA',
+    nomorNotaJual: purchase.kode || undefined,
     sourcePurchaseId: purchase.id,
   };
 }
@@ -927,9 +928,17 @@ export function syncLMPurchasesToStockLM(
       const nextHargaBeliPerGram = keepCustomBeliPerGram
         ? item.hargaBeliPerGram
         : fresh.hargaBeliPerGram;
+      const kodeChanged = normKode(item.kode) !== normKode(fresh.kode);
+      const nextNomorNotaJual =
+        !item.nomorNotaJual?.trim() || kodeChanged
+          ? fresh.nomorNotaJual || item.nomorNotaJual
+          : item.nomorNotaJual;
+      const nextTahunSeri = item.tahunSeri?.trim() ? item.tahunSeri : fresh.tahunSeri;
       const changed =
         item.tanggalBeli !== fresh.tanggalBeli ||
         item.kode !== fresh.kode ||
+        item.nomorNotaJual !== nextNomorNotaJual ||
+        item.tahunSeri !== nextTahunSeri ||
         Math.abs(item.beratGram - fresh.beratGram) > 0.0001 ||
         item.nominalBeli !== fresh.nominalBeli ||
         item.hargaBeliPerGram !== nextHargaBeliPerGram;
@@ -938,6 +947,8 @@ export function syncLMPurchasesToStockLM(
           ...item,
           tanggalBeli: fresh.tanggalBeli,
           kode: fresh.kode,
+          nomorNotaJual: nextNomorNotaJual,
+          tahunSeri: nextTahunSeri,
           beratGram: fresh.beratGram,
           nominalBeli: fresh.nominalBeli,
           hargaBeliPerGram: nextHargaBeliPerGram,
@@ -946,18 +957,26 @@ export function syncLMPurchasesToStockLM(
         nextStock.push(mergedItem);
         continue;
       }
+    } else if (!item.nomorNotaJual?.trim() && p.kode.trim()) {
+      const mergedSold: StockItem = {
+        ...item,
+        nomorNotaJual: p.kode.trim(),
+      };
+      updated.push(mergedSold);
+      nextStock.push(mergedSold);
+      continue;
     }
     nextStock.push(item);
   }
 
-  // Pass 2 & 3: match unlinked rows to avoid duplicates, then auto-add missing LM purchases
+  // Pass 2 & 3: match unlinked rows to avoid duplicates (and backfill blank NO. NOTA), then auto-add missing LM purchases
   let nextNo = nextStock.reduce((m, s) => Math.max(m, s.no), 0);
   for (const p of purchases) {
     if (!isLMPurchaseCategory(p.kategori)) continue;
     if (linkedPurchaseIds.has(p.id)) continue;
 
     const pKode = normKode(p.kode);
-    const matchingUnlinked = nextStock.find(
+    const matchingUnlinkedIdx = nextStock.findIndex(
       (s) =>
         !s.sourcePurchaseId &&
         !usedUnlinkedStockIds.has(s.id) &&
@@ -968,8 +987,22 @@ export function syncLMPurchasesToStockLM(
           (Math.abs(s.beratGram - p.beratBersih) < 0.01 &&
             Math.abs(s.nominalBeli - p.nominal) <= 100))
     );
-    if (matchingUnlinked) {
+    if (matchingUnlinkedIdx !== -1) {
+      const matchingUnlinked = nextStock[matchingUnlinkedIdx];
       usedUnlinkedStockIds.add(matchingUnlinked.id);
+      const needsNota = !matchingUnlinked.nomorNotaJual?.trim() && p.kode.trim().length > 0;
+      const tahunMatch = String(p.kadar).match(/\(([^)]+)\)/);
+      const derivedTahun = tahunMatch ? tahunMatch[1] : '';
+      const needsTahun = !matchingUnlinked.tahunSeri?.trim() && derivedTahun.length > 0;
+      if (needsNota || needsTahun) {
+        const enriched: StockItem = {
+          ...matchingUnlinked,
+          nomorNotaJual: needsNota ? p.kode.trim() : matchingUnlinked.nomorNotaJual,
+          tahunSeri: needsTahun ? derivedTahun : matchingUnlinked.tahunSeri,
+        };
+        nextStock[matchingUnlinkedIdx] = enriched;
+        updated.push(enriched);
+      }
       continue;
     }
 
@@ -983,34 +1016,92 @@ export function syncLMPurchasesToStockLM(
 }
 
 export type EditableStockField =
+  | 'tanggalBeli'
   | 'nomorNotaJual'
+  | 'kode'
+  | 'tahunSeri'
   | 'brand'
+  | 'beratGram'
+  | 'nominalBeli'
+  | 'admin'
+  | 'modalPlusAdmin'
   | 'hargaBeliPerGram'
+  | 'status'
   | 'hargaJualPerGram'
   | 'nominalJual'
   | 'namaPembeli';
 
 /**
- * Applies a single inline cell edit on a Stock LM / Silver King row without
- * touching synced purchase fields (tanggalBeli, kode, beratGram, nominalBeli).
+ * Updates a linked GoldPurchase's payment totals so getPurchaseAdminFee(updated)
+ * equals the requested non-negative admin amount without altering nominal.
+ */
+export function applyAdminToPurchase(purchase: GoldPurchase, nextAdminRaw: number): GoldPurchase {
+  const nextAdmin = Math.max(0, Math.round(Number.isFinite(nextAdminRaw) ? nextAdminRaw : 0));
+  const baseTransfer = Math.max(0, purchase.nominal - purchase.pembayaranCash);
+  if (purchase.pembayaranTransferAdmin > 0 || purchase.pembayaranCash <= 0) {
+    return {
+      ...purchase,
+      pembayaranTransferAdmin: baseTransfer + nextAdmin,
+    };
+  }
+  return {
+    ...purchase,
+    pembayaranTransferAdmin: nextAdmin,
+  };
+}
+
+/**
+ * Applies a single inline cell edit on a Stock LM / Silver King row across all
+ * columns from Tanggal through Pembeli.
  */
 export function applyInlineStockFieldUpdate(
   item: StockItem,
   field: EditableStockField,
   rawValue: string,
-  todayISO: string = new Date().toISOString().slice(0, 10)
+  todayISO: string = new Date().toISOString().slice(0, 10),
+  currentAdmin = 0
 ): StockItem {
   const berat = item.beratGram > 0 ? item.beratGram : 0;
   const parsePosInt = (v: string) => {
     const n = Math.round(parseIndonesianNumber(v));
     return Number.isFinite(n) && n > 0 ? n : 0;
   };
+  const parsePosFloat = (v: string) => {
+    const cleaned = String(v || '').trim().replace(',', '.');
+    const n = Number.parseFloat(cleaned);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  };
+
+  if (field === 'tanggalBeli') {
+    const trimmed = rawValue.trim();
+    if (!trimmed) return item;
+    return {
+      ...item,
+      tanggalBeli: trimmed,
+    };
+  }
 
   if (field === 'nomorNotaJual') {
     const trimmed = rawValue.trim();
     return {
       ...item,
       nomorNotaJual: trimmed || undefined,
+    };
+  }
+
+  if (field === 'kode') {
+    const trimmed = rawValue.trim();
+    if (!trimmed) return item;
+    return {
+      ...item,
+      kode: trimmed,
+    };
+  }
+
+  if (field === 'tahunSeri') {
+    return {
+      ...item,
+      tahunSeri: rawValue.trim(),
     };
   }
 
@@ -1022,6 +1113,71 @@ export function applyInlineStockFieldUpdate(
     };
   }
 
+  if (field === 'beratGram') {
+    const nextBerat = parsePosFloat(rawValue);
+    if (nextBerat <= 0) return item;
+    const oldAutoBeli = berat > 0 ? Math.round(item.nominalBeli / berat) : item.nominalBeli;
+    const keepCustomBeli = item.hargaBeliPerGram > 0 && item.hargaBeliPerGram !== oldAutoBeli;
+    const nextBeliPerGram = keepCustomBeli
+      ? item.hargaBeliPerGram
+      : Math.round(item.nominalBeli / nextBerat);
+    const nextNominalJual =
+      item.status === 'TERJUAL' && item.hargaJualPerGram && item.hargaJualPerGram > 0
+        ? Math.round(nextBerat * item.hargaJualPerGram)
+        : item.nominalJual;
+    const nextLaba =
+      item.status === 'TERJUAL' && nextNominalJual !== undefined
+        ? nextNominalJual - item.nominalBeli
+        : item.laba;
+    return {
+      ...item,
+      beratGram: nextBerat,
+      hargaBeliPerGram: nextBeliPerGram,
+      nominalJual: nextNominalJual,
+      laba: nextLaba,
+    };
+  }
+
+  if (field === 'nominalBeli') {
+    const nextModal = parsePosInt(rawValue);
+    const oldAutoBeli = berat > 0 ? Math.round(item.nominalBeli / berat) : item.nominalBeli;
+    const keepCustomBeli = item.hargaBeliPerGram > 0 && item.hargaBeliPerGram !== oldAutoBeli;
+    const nextBeliPerGram = keepCustomBeli
+      ? item.hargaBeliPerGram
+      : berat > 0
+      ? Math.round(nextModal / berat)
+      : nextModal;
+    return {
+      ...item,
+      nominalBeli: nextModal,
+      hargaBeliPerGram: nextBeliPerGram,
+      laba: item.nominalJual !== undefined ? item.nominalJual - nextModal : item.laba,
+    };
+  }
+
+  if (field === 'admin') {
+    // Admin is stored on the linked GoldPurchase; caller updates purchase separately.
+    return item;
+  }
+
+  if (field === 'modalPlusAdmin') {
+    const nextTotal = parsePosInt(rawValue);
+    const nextModal = Math.max(0, nextTotal - Math.max(0, Math.round(currentAdmin)));
+    const oldAutoBeli = berat > 0 ? Math.round(item.nominalBeli / berat) : item.nominalBeli;
+    const keepCustomBeli = item.hargaBeliPerGram > 0 && item.hargaBeliPerGram !== oldAutoBeli;
+    const nextBeliPerGram = keepCustomBeli
+      ? item.hargaBeliPerGram
+      : berat > 0
+      ? Math.round(nextModal / berat)
+      : nextModal;
+    return {
+      ...item,
+      nominalBeli: nextModal,
+      hargaBeliPerGram: nextBeliPerGram,
+      laba: item.nominalJual !== undefined ? item.nominalJual - nextModal : item.laba,
+    };
+  }
+
   if (field === 'hargaBeliPerGram') {
     const nextBeliPerGram = parsePosInt(rawValue);
     const fallbackAuto =
@@ -1029,6 +1185,29 @@ export function applyInlineStockFieldUpdate(
     return {
       ...item,
       hargaBeliPerGram: nextBeliPerGram > 0 ? nextBeliPerGram : fallbackAuto,
+    };
+  }
+
+  if (field === 'status') {
+    const nextStatus = rawValue.trim().toUpperCase() === 'TERJUAL' ? 'TERJUAL' : 'TERSEDIA';
+    if (nextStatus === 'TERSEDIA') {
+      return {
+        ...item,
+        status: 'TERSEDIA',
+        tanggalJual: undefined,
+        hargaJualPerGram: undefined,
+        nominalJual: undefined,
+        namaPembeli: undefined,
+        metodeBayarJual: undefined,
+        laba: undefined,
+      };
+    }
+    const nextNJ = item.nominalJual;
+    return {
+      ...item,
+      status: 'TERJUAL',
+      tanggalJual: item.tanggalJual || todayISO,
+      laba: nextNJ !== undefined ? nextNJ - item.nominalBeli : item.laba,
     };
   }
 

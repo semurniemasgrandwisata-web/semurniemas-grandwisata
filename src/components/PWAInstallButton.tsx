@@ -15,7 +15,7 @@ export const PWAInstallButton: React.FC = () => {
       <button
         type="button"
         onClick={() => void install()}
-        className="inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-[#E6BC5A]/45 bg-[#2A2010]/90 px-3 text-[12px] font-bold text-[#F5D37F] backdrop-blur-md transition hover:bg-[#3A2D17]"
+        className="inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-[#E6BC5A]/45 bg-[#2A2010]/90 px-3 text-[12px] font-bold text-[#F5D37F] transition hover:bg-[#3A2D17]"
         title="Install aplikasi ke perangkat ini"
       >
         <Download className="h-3.5 w-3.5" />
@@ -30,7 +30,7 @@ export const PWAInstallButton: React.FC = () => {
         <button
           type="button"
           onClick={() => setShowIOSGuide(true)}
-          className="inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-[#E6BC5A]/45 bg-[#2A2010]/90 px-3 text-[12px] font-bold text-[#F5D37F] backdrop-blur-md transition hover:bg-[#3A2D17]"
+          className="inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-[#E6BC5A]/45 bg-[#2A2010]/90 px-3 text-[12px] font-bold text-[#F5D37F] transition hover:bg-[#3A2D17]"
         >
           <Download className="h-3.5 w-3.5" />
           <span className="hidden sm:inline">Install App</span>
@@ -38,7 +38,7 @@ export const PWAInstallButton: React.FC = () => {
 
         {showIOSGuide && (
           <div
-            className="fixed inset-0 z-[90] flex items-center justify-center bg-[#16120B]/75 p-4 backdrop-blur-[2px]"
+            className="fixed inset-0 z-[90] flex items-center justify-center bg-[#16120B]/78 p-4"
             role="dialog"
             aria-modal="true"
             aria-label="Cara Install di iPhone dan iPad"

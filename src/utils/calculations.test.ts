@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createInitialLedgerState, SEED_PURCHASES, SEED_STOCK_LM } from '../data/seedData.ts';
 import {
+  applyAdminToPurchase,
   applyInlineStockFieldUpdate,
+  buildLMStockEntryFromPurchase,
   computeAsumsiMasak,
   computeBekasiSummary,
   computeCashBalanceSummary,
@@ -17,6 +19,7 @@ import {
   generateNotaNumber,
   getCatatanPaymentMethod,
   getExpensePaymentMethod,
+  getPurchaseAdminFee,
   getPurchasePaymentMethod,
   getStockPaymentMethod,
   isLMPurchaseCategory,
@@ -35,7 +38,13 @@ import {
   syncBankAccountAcrossPurchases,
   syncLMPurchasesToStockLM,
 } from './calculations.ts';
-import { parseStockRows } from '../services/googleSheetsSync.ts';
+import {
+  buildInheritFromAboveRequests,
+  columnIndexToA1,
+  groupWritesIntoRanges,
+  parseStockRows,
+  planNonDestructiveTabPush,
+} from '../services/googleSheetsSync.ts';
 import {
   ddmmyyyyToISO,
   formatDateID,
@@ -1090,4 +1099,310 @@ test('all date formatters and monthly report labels use numeric DD/MM/YYYY and M
   });
   assert.ok(report.rows.some((r) => r.monthKey === '2026-12' && r.label === '12/2026'));
 });
+
+test('Stock LM supports editing all fields from tanggalBeli through namaPembeli and applyAdminToPurchase preserves nominal', () => {
+  const purchase = {
+    ...SEED_PURCHASES[0],
+    id: 'p-lm-full-edit',
+    tanggal: '2026-12-01',
+    kode: 'LM-FULL-1',
+    beratKotor: 5,
+    beratBersih: 5,
+    selisihBatu: 0,
+    kategori: 'LOGAM MULIA',
+    nominal: 10000000,
+    pembayaranCash: 0,
+    pembayaranTransferAdmin: 10002500,
+  };
+  assert.equal(getPurchaseAdminFee(purchase), 2500);
+  const updatedAdmin = applyAdminToPurchase(purchase, 5000);
+  assert.equal(updatedAdmin.nominal, 10000000);
+  assert.equal(getPurchaseAdminFee(updatedAdmin), 5000);
+
+  // Pure cash row receiving admin fee
+  const cashPurchase = {
+    ...purchase,
+    pembayaranCash: 10000000,
+    pembayaranTransferAdmin: 0,
+  };
+  const cashWithAdmin = applyAdminToPurchase(cashPurchase, 3000);
+  assert.equal(getPurchaseAdminFee(cashWithAdmin), 3000);
+
+  let item = syncLMPurchasesToStockLM([updatedAdmin], []).stockLM[0];
+  item = applyInlineStockFieldUpdate(item, 'tanggalBeli', '2026-12-15');
+  assert.equal(item.tanggalBeli, '2026-12-15');
+  item = applyInlineStockFieldUpdate(item, 'kode', 'LM-FULL-2');
+  assert.equal(item.kode, 'LM-FULL-2');
+  item = applyInlineStockFieldUpdate(item, 'tahunSeri', '2026');
+  assert.equal(item.tahunSeri, '2026');
+  item = applyInlineStockFieldUpdate(item, 'beratGram', '2,5');
+  assert.equal(item.beratGram, 2.5);
+  assert.equal(item.hargaBeliPerGram, 4000000);
+  item = applyInlineStockFieldUpdate(item, 'nominalBeli', '11000000');
+  assert.equal(item.nominalBeli, 11000000);
+  assert.equal(item.hargaBeliPerGram, 4400000);
+  item = applyInlineStockFieldUpdate(item, 'modalPlusAdmin', '10505000', '2026-12-15', 5000);
+  assert.equal(item.nominalBeli, 10500000);
+  item = applyInlineStockFieldUpdate(item, 'status', 'TERJUAL', '2026-12-16');
+  assert.equal(item.status, 'TERJUAL');
+  assert.equal(item.tanggalJual, '2026-12-16');
+  item = applyInlineStockFieldUpdate(item, 'status', 'TERSEDIA', '2026-12-16');
+  assert.equal(item.status, 'TERSEDIA');
+  assert.equal(item.nominalJual, undefined);
+});
+
+test('LM purchases sync NO. NOTA (nomorNotaJual) into Stock LM across linked, edited, sold, and unlinked rows', () => {
+  const lmPurchase = {
+    ...SEED_PURCHASES[0],
+    id: 'p-lm-nota-1',
+    tanggal: '2026-12-07',
+    kode: 'V-12-2026',
+    kadar: '99,99(2023-2024)',
+    beratKotor: 10,
+    beratBersih: 10,
+    selisihBatu: 0,
+    kategori: 'LOGAM MULIA',
+    nominal: 22300000,
+    namaRekening: 'RATIH DWI FITRIANI',
+  };
+
+  // Direct builder copies purchase.kode into nomorNotaJual
+  const built = buildLMStockEntryFromPurchase(lmPurchase, 1);
+  assert.equal(built.nomorNotaJual, 'V-12-2026');
+  assert.equal(built.tahunSeri, '2023-2024');
+
+  // Changing purchase.kode updates linked TERSEDIA item's nomorNotaJual
+  const renamed = { ...lmPurchase, kode: 'V-12-2026-REV' };
+  const afterRename = syncLMPurchasesToStockLM([renamed], [built]);
+  assert.equal(afterRename.stockLM[0].kode, 'V-12-2026-REV');
+  assert.equal(afterRename.stockLM[0].nomorNotaJual, 'V-12-2026-REV');
+
+  // Unlinked row with blank nomorNotaJual & blank tahunSeri gets backfilled cleanly
+  const unlinkedBlank = {
+    ...SEED_STOCK_LM[0],
+    id: 'lm-unlinked-blank',
+    sourcePurchaseId: undefined,
+    tanggalBeli: '2026-12-07',
+    kode: 'V-12-2026',
+    tahunSeri: '',
+    beratGram: 10,
+    nominalBeli: 22300000,
+    nomorNotaJual: undefined,
+    status: 'TERSEDIA' as const,
+  };
+  const backfilled = syncLMPurchasesToStockLM([lmPurchase], [unlinkedBlank]);
+  assert.equal(backfilled.added.length, 0);
+  assert.equal(backfilled.updated.length, 1);
+  assert.equal(backfilled.stockLM[0].nomorNotaJual, 'V-12-2026');
+  assert.equal(backfilled.stockLM[0].tahunSeri, '2023-2024');
+
+  // Existing TERJUAL sale receipt number is never overwritten
+  const soldWithReceipt = {
+    ...built,
+    status: 'TERJUAL' as const,
+    nomorNotaJual: 'LM-202612-001',
+    nominalJual: 24000000,
+  };
+  const afterSoldSync = syncLMPurchasesToStockLM([renamed], [soldWithReceipt]);
+  assert.equal(afterSoldSync.stockLM[0].nomorNotaJual, 'LM-202612-001');
+});
+
+test('planNonDestructiveTabPush preserves existing numbers, formulas, headers, and inserts new rows before TOTAL footer', () => {
+  assert.equal(columnIndexToA1(0), 'A');
+  assert.equal(columnIndexToA1(16), 'Q');
+  assert.equal(columnIndexToA1(26), 'AA');
+
+  const header = [
+    'NO',
+    'TANGGAL',
+    'KODE NOTA ',
+    'BERAT KOTOR',
+    'BERAT BERSIH',
+    'SELISIH BATU',
+    'NOMINAL',
+    'NOMINAL PEMBAYAYAN CASH',
+    'NOMINAL PEMBAYAYARAN TRANSFER +ADMIN',
+  ];
+
+  // Existing row 2 (index 1) has formula in column F (=D2-E2)
+  // Pre-numbered template row 3 (index 2) has NO=2 and formula in column F (=D3-E3)
+  // Footer row 4 (index 3) is TOTAL with SUM formula
+  const formulaRows = [
+    header,
+    ['1', '03/12/2026', 'I-12-2026', 1.65, 1.65, '=D2-E2', 3067350, 0, 3067350].map(String),
+    ['2', '', '', '', '', '=D3-E3', '', '', ''],
+    ['TOTAL', '', '', '=SUM(D2:D3)', '=SUM(E2:E3)', '=SUM(F2:F3)', '=SUM(G2:G3)', '', ''],
+  ];
+  const formattedRows = [
+    header,
+    ['1', '03/12/2026', 'I-12-2026', '1,650', '1,650', '0,000', 'RP. 3.067.350,00', 'RP. 0,00', 'RP. 3.067.350,00'],
+    ['2', '', '', '', '', '0,000', '', '', ''],
+    ['TOTAL', '', '', '1,650', '1,650', '0,000', 'RP. 3.067.350,00', '', ''],
+  ];
+
+  const existingRow = {
+    tanggal: '2026-12-03',
+    kode: 'I-12-2026',
+    kotor: 1.65,
+    bersih: 1.65,
+    batu: 0,
+    nominal: 3067350,
+    cash: 0,
+    tf: 3067350,
+  };
+  const newRow1 = {
+    tanggal: '2026-12-07',
+    kode: 'V-12-2026',
+    kotor: 10,
+    bersih: 10,
+    batu: 0,
+    nominal: 22300000,
+    cash: 0,
+    tf: 22306500,
+  };
+  const newRow2 = {
+    tanggal: '2026-12-10',
+    kode: 'VI-12-2026',
+    kotor: 5,
+    bersih: 5,
+    batu: 0,
+    nominal: 11200000,
+    cash: 0,
+    tf: 11200000,
+  };
+
+  const plan = planNonDestructiveTabPush({
+    sheetTitle: 'REKAPAN PEMBELIAN EMAS',
+    formulaRows,
+    formattedRows,
+    appRows: [existingRow, newRow1, newRow2],
+    minHeaderScore: 3,
+    specs: [
+      { key: 'no', defaultHeader: 'NO', predicates: [(h) => h === 'NO'], value: (_r, no) => no, preserveExistingNumber: true },
+      { key: 'tanggal', defaultHeader: 'TANGGAL', predicates: [(h) => h === 'TANGGAL'], value: (r) => formatDateID(r.tanggal), isCoreDataColumn: true },
+      { key: 'kode', defaultHeader: 'KODE NOTA', predicates: [(h) => h === 'KODE NOTA'], value: (r) => r.kode, isCoreDataColumn: true },
+      { key: 'kotor', defaultHeader: 'BERAT KOTOR', predicates: [(h) => h.includes('KOTOR')], value: (r) => r.kotor },
+      { key: 'bersih', defaultHeader: 'BERAT BERSIH', predicates: [(h) => h.includes('BERSIH')], value: (r) => r.bersih, isCoreDataColumn: true },
+      { key: 'batu', defaultHeader: 'SELISIH BATU', predicates: [(h) => h.includes('BATU')], value: (r) => r.batu },
+      { key: 'nominal', defaultHeader: 'NOMINAL', predicates: [(h) => h === 'NOMINAL'], value: (r) => r.nominal, isCoreDataColumn: true },
+      { key: 'cash', defaultHeader: 'NOMINAL PEMBAYAYAN CASH', predicates: [(h) => h.includes('CASH')], value: (r) => r.cash },
+      { key: 'tf', defaultHeader: 'NOMINAL PEMBAYAYARAN TRANSFER +ADMIN', predicates: [(h) => h.includes('TRANSFER')], value: (r) => r.tf },
+    ],
+    appKeyFn: (r) => `${r.tanggal}|${r.kode}|${r.bersih}|${r.nominal}`,
+    sheetKeyFn: (r, cm) => `${ddmmyyyyToISO(r[cm.tanggal])}|${r[cm.kode]}|${parseIndonesianNumber(r[cm.bersih])}|${parseIndonesianNumber(r[cm.nominal])}`,
+  });
+
+  // Existing row 2 is untouched; only 2 new rows planned
+  assert.equal(plan.existingRowCount, 1);
+  assert.equal(plan.newRowCount, 2);
+  // Footer is at row index 3 (row 4 in A1), 1 template row reused (row 3), so 1 row inserted before footer!
+  assert.equal(plan.footerRowIndex, 3);
+  assert.equal(plan.insertAtRowIndex, 3);
+  assert.equal(plan.insertRowsBeforeFooter, 1);
+
+  // Header row (index 0) and existing data row (index 1) must NEVER appear in writes
+  assert.equal(plan.writes.some((w) => w.rowIndex === 0 || w.rowIndex === 1), false);
+  // Template row 3 (index 2): pre-numbered NO (col 0) and formula SELISIH BATU (col 5) must NOT be written
+  assert.equal(plan.writes.some((w) => w.rowIndex === 2 && (w.colIndex === 0 || w.colIndex === 5)), false);
+
+  const ranges = groupWritesIntoRanges('REKAPAN PEMBELIAN EMAS', plan.writes);
+  assert.deepEqual(
+    ranges.map((r) => r.range),
+    [
+      "'REKAPAN PEMBELIAN EMAS'!B3:E3",
+      "'REKAPAN PEMBELIAN EMAS'!G3:I3",
+      "'REKAPAN PEMBELIAN EMAS'!A4:E4",
+      "'REKAPAN PEMBELIAN EMAS'!G4:I4",
+    ]
+  );
+  assert.deepEqual(ranges[0].values, [['07/12/2026', 'V-12-2026', 10, 10]]);
+  assert.deepEqual(ranges[1].values, [[22300000, 0, 22306500]]);
+  assert.deepEqual(ranges[2].values, [[3, '10/12/2026', 'VI-12-2026', 5, 5]]);
+  assert.deepEqual(ranges[3].values, [[11200000, 0, 11200000]]);
+
+  // Inherit format, validation & formula from row above (index 1)
+  assert.equal(plan.referenceRowIndex, 1);
+  assert.deepEqual(plan.formulaColumnIndicesFromAbove, [5]);
+  assert.deepEqual(plan.copyFormatTargets, [2, 3]);
+  // Row 3 (index 2) already has =D3-E3, so only inserted row 4 (index 3) needs PASTE_FORMULA
+  assert.deepEqual(plan.copyFormulaTargets, [{ rowIndex: 3, colIndex: 5 }]);
+
+  const reqs = buildInheritFromAboveRequests(123, plan);
+  assert.equal(reqs.length, 4);
+  assert.ok('insertDimension' in reqs[0]);
+  assert.equal((reqs[1] as { copyPaste: { pasteType: string } }).copyPaste.pasteType, 'PASTE_FORMAT');
+  assert.equal(
+    (reqs[2] as { copyPaste: { pasteType: string } }).copyPaste.pasteType,
+    'PASTE_DATA_VALIDATION'
+  );
+  assert.equal((reqs[3] as { copyPaste: { pasteType: string } }).copyPaste.pasteType, 'PASTE_FORMULA');
+  assert.deepEqual(
+    (reqs[3] as { copyPaste: { destination: Record<string, number> } }).copyPaste.destination,
+    {
+      sheetId: 123,
+      startRowIndex: 3,
+      endRowIndex: 4,
+      startColumnIndex: 5,
+      endColumnIndex: 6,
+    }
+  );
+});
+
+test('buildInheritFromAboveRequests copies custom formula columns not present in specs from the row above', () => {
+  const header = ['NO', 'TANGGAL', 'KODE NOTA', 'NOMINAL', 'RUMUS CUSTOM'];
+  const formulaRows = [
+    header,
+    ['1', '03/12/2026', 'I-12-2026', '1000000', '=D2*0.02'],
+  ];
+  const formattedRows = [
+    header,
+    ['1', '03/12/2026', 'I-12-2026', 'Rp1.000.000', 'Rp20.000'],
+  ];
+  const plan = planNonDestructiveTabPush({
+    sheetTitle: 'REKAPAN PEMBELIAN EMAS',
+    formulaRows,
+    formattedRows,
+    appRows: [
+      { tanggal: '2026-12-03', kode: 'I-12-2026', nominal: 1000000 },
+      { tanggal: '2026-12-04', kode: 'II-12-2026', nominal: 2000000 },
+    ],
+    minHeaderScore: 2,
+    specs: [
+      { key: 'no', defaultHeader: 'NO', predicates: [(h) => h === 'NO'], value: (_r, no) => no },
+      { key: 'tanggal', defaultHeader: 'TANGGAL', predicates: [(h) => h === 'TANGGAL'], value: (r) => formatDateID(r.tanggal), isCoreDataColumn: true },
+      { key: 'kode', defaultHeader: 'KODE NOTA', predicates: [(h) => h === 'KODE NOTA'], value: (r) => r.kode, isCoreDataColumn: true },
+      { key: 'nominal', defaultHeader: 'NOMINAL', predicates: [(h) => h === 'NOMINAL'], value: (r) => r.nominal, isCoreDataColumn: true },
+    ],
+    appKeyFn: (r) => `${r.tanggal}|${r.kode}|${r.nominal}`,
+    sheetKeyFn: (r, cm) => `${ddmmyyyyToISO(r[cm.tanggal])}|${r[cm.kode]}|${parseIndonesianNumber(r[cm.nominal])}`,
+  });
+
+  assert.equal(plan.referenceRowIndex, 1);
+  assert.equal(plan.maxColumnCount, 5);
+  assert.deepEqual(plan.formulaColumnIndicesFromAbove, [4]);
+  assert.deepEqual(plan.copyFormatTargets, [2]);
+  assert.deepEqual(plan.copyFormulaTargets, [{ rowIndex: 2, colIndex: 4 }]);
+
+  const reqs = buildInheritFromAboveRequests(77, plan);
+  const formulaReq = reqs.find(
+    (r) => (r as { copyPaste?: { pasteType?: string } }).copyPaste?.pasteType === 'PASTE_FORMULA'
+  ) as { copyPaste: { source: Record<string, number>; destination: Record<string, number> } };
+  assert.ok(formulaReq);
+  assert.deepEqual(formulaReq.copyPaste.source, {
+    sheetId: 77,
+    startRowIndex: 1,
+    endRowIndex: 2,
+    startColumnIndex: 4,
+    endColumnIndex: 5,
+  });
+  assert.deepEqual(formulaReq.copyPaste.destination, {
+    sheetId: 77,
+    startRowIndex: 2,
+    endRowIndex: 3,
+    startColumnIndex: 4,
+    endColumnIndex: 5,
+  });
+});
+
+
 

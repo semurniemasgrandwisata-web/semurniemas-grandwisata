@@ -168,6 +168,34 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["ownerId", "kind", "title", "prompt", "summary", "sourceCount", "createdAt", "updatedAt"]
+    },
+    "AllowedEmailMember": {
+      "title": "AllowedEmailMember",
+      "description": "Authorized secondary Gmail address granted editor access to the owner's Firestore ledger workspace.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 128 },
+        "emailKey": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "role": { "type": "string", "enum": ["editor"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "email", "emailKey", "role", "createdAt", "updatedAt"]
+    },
+    "WorkspaceInvite": {
+      "title": "WorkspaceInvite",
+      "description": "Private lookup pointer keyed by sanitized invitee email so secondary Gmail accounts discover the shared workspace ownerId without listing other users.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerEmail": { "type": "string", "format": "email", "maxLength": 128 },
+        "invitedEmail": { "type": "string", "format": "email", "maxLength": 128 },
+        "role": { "type": "string", "enum": ["editor"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "ownerEmail", "invitedEmail", "role", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -206,6 +234,14 @@
     "/users/{userId}/aiLogs/{logId}": {
       "schema": { "$ref": "#/entities/AiInsightLog" },
       "description": "User saved document analysis and live market search summaries."
+    },
+    "/users/{userId}/allowedEmails/{emailKey}": {
+      "schema": { "$ref": "#/entities/AllowedEmailMember" },
+      "description": "Owner-managed allowlist of secondary Gmail addresses authorized to access this ledger workspace."
+    },
+    "/workspaceInvites/{emailKey}": {
+      "schema": { "$ref": "#/entities/WorkspaceInvite" },
+      "description": "Private single-document invite pointer readable only by the matching verified email or owner."
     }
   }
 }

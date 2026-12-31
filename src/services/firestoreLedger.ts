@@ -180,6 +180,150 @@ export async function saveUserProfile(user: User): Promise<void> {
   }
 }
 
+export interface WorkspaceInviteInfo {
+  ownerId: string;
+  ownerEmail: string;
+  invitedEmail: string;
+  role: 'editor';
+}
+
+export interface AllowedEmailMember {
+  emailKey: string;
+  email: string;
+  role: 'editor';
+}
+
+export function emailToDocKey(email: string): string {
+  return email
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '_')
+    .slice(0, 128);
+}
+
+/**
+ * Checks whether the signed-in Gmail has been granted access to an owner's shared Firestore ledger.
+ */
+export async function lookupSharedWorkspaceInvite(
+  userEmail: string | null | undefined
+): Promise<WorkspaceInviteInfo | null> {
+  const normalized = (userEmail || '').trim().toLowerCase();
+  if (!normalized || normalized.length < 5 || normalized.length > 128) return null;
+  const emailKey = emailToDocKey(normalized);
+  if (!emailKey) return null;
+  const path = `workspaceInvites/${emailKey}`;
+  try {
+    const snap = await getDoc(doc(db, 'workspaceInvites', emailKey));
+    if (!snap.exists()) return null;
+    const data = snap.data();
+    const ownerId = typeof data.ownerId === 'string' ? data.ownerId : '';
+    const ownerEmail = typeof data.ownerEmail === 'string' ? data.ownerEmail : '';
+    const invitedEmail = typeof data.invitedEmail === 'string' ? data.invitedEmail : '';
+    if (!ownerId || invitedEmail.toLowerCase() !== normalized) return null;
+    return {
+      ownerId,
+      ownerEmail,
+      invitedEmail,
+      role: 'editor',
+    };
+  } catch (error) {
+    console.warn('Workspace invite lookup skipped:', path, error);
+    return null;
+  }
+}
+
+export async function listAllowedEmailMembers(ownerUid: string): Promise<AllowedEmailMember[]> {
+  const path = `users/${ownerUid}/allowedEmails`;
+  try {
+    const q = query(
+      collection(db, 'users', ownerUid, 'allowedEmails'),
+      where('ownerId', '==', ownerUid),
+      limit(50)
+    );
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => {
+        const data = d.data();
+        return {
+          emailKey: d.id,
+          email: typeof data.email === 'string' ? data.email : '',
+          role: 'editor' as const,
+        };
+      })
+      .filter((m) => m.email.length > 0)
+      .sort((a, b) => a.email.localeCompare(b.email));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function inviteWorkspaceEmail(
+  ownerUser: User,
+  rawTargetEmail: string
+): Promise<AllowedEmailMember> {
+  const targetEmail = rawTargetEmail.trim().toLowerCase();
+  const ownerEmail = (ownerUser.email || '').trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(targetEmail) || targetEmail.length > 128) {
+    throw new Error('Masukkan alamat email/Gmail yang valid.');
+  }
+  if (targetEmail === ownerEmail) {
+    throw new Error('Email ini adalah akun pemilik utama sendiri.');
+  }
+  const emailKey = emailToDocKey(targetEmail);
+  const memberPath = `users/${ownerUser.uid}/allowedEmails/${emailKey}`;
+  try {
+    const memberRef = doc(db, 'users', ownerUser.uid, 'allowedEmails', emailKey);
+    const inviteRef = doc(db, 'workspaceInvites', emailKey);
+    const existingMember = await getDoc(memberRef);
+    const existingCreatedAt =
+      existingMember.exists() && existingMember.data().createdAt instanceof Timestamp
+        ? existingMember.data().createdAt
+        : undefined;
+
+    const batch = writeBatch(db);
+    batch.set(memberRef, {
+      ownerId: ownerUser.uid,
+      email: targetEmail,
+      emailKey,
+      role: 'editor',
+      createdAt: existingCreatedAt ?? serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    batch.set(inviteRef, {
+      ownerId: ownerUser.uid,
+      ownerEmail: str(ownerEmail, 128, 'owner@example.com'),
+      invitedEmail: targetEmail,
+      role: 'editor',
+      createdAt: existingCreatedAt ?? serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
+    return { emailKey, email: targetEmail, role: 'editor' };
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error);
+    if (msg.toLowerCase().includes('permission') || msg.toLowerCase().includes('insufficient')) {
+      throw new Error(
+        'Email ini sudah terdaftar pada ruang kerja pemilik lain atau izin belum tersedia.'
+      );
+    }
+    handleFirestoreError(error, OperationType.WRITE, memberPath);
+  }
+}
+
+export async function removeWorkspaceEmail(ownerUid: string, rawTargetEmail: string): Promise<void> {
+  const targetEmail = rawTargetEmail.trim().toLowerCase();
+  const emailKey = emailToDocKey(targetEmail);
+  const memberPath = `users/${ownerUid}/allowedEmails/${emailKey}`;
+  try {
+    const batch = writeBatch(db);
+    batch.delete(doc(db, 'users', ownerUid, 'allowedEmails', emailKey));
+    batch.delete(doc(db, 'workspaceInvites', emailKey));
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, memberPath);
+  }
+}
+
 export async function saveLedgerSettings(
   uid: string,
   config: AsumsiConfig,

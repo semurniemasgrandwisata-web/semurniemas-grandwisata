@@ -1,17 +1,18 @@
 import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import { User } from 'firebase/auth';
-import { CloudUpload, FileSpreadsheet, LogOut, Menu, RefreshCw, Settings2 } from 'lucide-react';
+import { ArrowLeftRight, CloudUpload, FileSpreadsheet, LogOut, Menu, RefreshCw, Settings2 } from 'lucide-react';
 import { DashboardView } from './components/DashboardView';
 import { MagneticButton } from './components/MagneticButton';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 import { Sidebar } from './components/Sidebar';
-import { createInitialLedgerState } from './data/seedData';
+import { createEmptyLedgerState } from './data/seedData';
 import {
   deleteCatatanDoc,
   deleteExpenseDoc,
   deletePurchaseDoc,
   deleteStockDoc,
   loadLedgerFromFirestore,
+  lookupSharedWorkspaceInvite,
   saveLedgerSettings,
   saveUserProfile,
   uploadFullLedgerToFirestore,
@@ -19,6 +20,7 @@ import {
   upsertExpenseDoc,
   upsertPurchaseDoc,
   upsertStockDoc,
+  WorkspaceInviteInfo,
 } from './services/firestoreLedger';
 import {
   clearCachedAccessToken,
@@ -27,6 +29,7 @@ import {
   initGoogleAuth,
   signInWithGoogle,
   signOutGoogle,
+  switchGoogleAccount,
 } from './services/googleAuth';
 import {
   AuthExpiredError,
@@ -113,7 +116,8 @@ function GoogleLogoIcon({ className = 'h-3.5 w-3.5 shrink-0' }: { className?: st
   );
 }
 
-const STORAGE_KEY = 'semurni_grand_wisata_ledger_v1';
+const LEGACY_STORAGE_KEY = 'semurni_grand_wisata_ledger_v1';
+const STORAGE_KEY = 'semurni_grand_wisata_ledger_v2';
 const LINKED_SHEET_KEY = 'semurni_linked_spreadsheet_meta_v1';
 
 const SHEET_META: Record<SheetId, { title: string; subtitle: string }> = {
@@ -157,29 +161,12 @@ const SHEET_META: Record<SheetId, { title: string; subtitle: string }> = {
 
 function loadInitialState(): LedgerState {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return createInitialLedgerState();
-    const parsed = JSON.parse(raw) as Partial<LedgerState>;
-    if (!Array.isArray(parsed.purchases)) return createInitialLedgerState();
-    const purchases = parsed.purchases;
-    const rawStockLM = Array.isArray(parsed.stockLM) ? parsed.stockLM.map(repairStockItem) : [];
-    const syncedLM = syncLMPurchasesToStockLM(purchases, rawStockLM);
-    return {
-      ...createInitialLedgerState(),
-      ...parsed,
-      purchases,
-      stockLM: syncedLM.stockLM,
-      stockSilver: Array.isArray(parsed.stockSilver) ? parsed.stockSilver.map(repairStockItem) : [],
-      pengeluaranCash: Array.isArray(parsed.pengeluaranCash)
-        ? repairCashExpenseEntries(parsed.pengeluaranCash)
-        : [],
-      pengeluaranBekasi: Array.isArray(parsed.pengeluaranBekasi)
-        ? parsed.pengeluaranBekasi.map(repairShiftedBekasiEntry)
-        : [],
-    };
+    // Drop legacy pre-seeded cache so data stays empty until Google Sign-in & sync.
+    localStorage.removeItem(LEGACY_STORAGE_KEY);
   } catch {
-    return createInitialLedgerState();
+    // Ignore storage access errors safely
   }
+  return createEmptyLedgerState();
 }
 
 function loadLinkedSpreadsheet(): SpreadsheetMeta | null {
@@ -209,14 +196,23 @@ export default function App() {
   const [authNotice, setAuthNotice] = useState<string | null>(null);
   const [cloudNeedsUpload, setCloudNeedsUpload] = useState(false);
   const [cloudBusy, setCloudBusy] = useState(false);
+  const [sharedWorkspace, setSharedWorkspace] = useState<WorkspaceInviteInfo | null>(null);
+  const [usePersonalWorkspace, setUsePersonalWorkspace] = useState(false);
   const [linkedSpreadsheet, setLinkedSpreadsheet] = useState<SpreadsheetMeta | null>(
     loadLinkedSpreadsheet
   );
+
+  const activeWorkspaceUid = googleUser
+    ? !usePersonalWorkspace && sharedWorkspace
+      ? sharedWorkspace.ownerId
+      : googleUser.uid
+    : null;
 
   const latestStateRef = useRef(state);
   latestStateRef.current = state;
 
   useEffect(() => {
+    if (!googleUser) return;
     const timer = window.setTimeout(() => {
       try {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
@@ -225,10 +221,11 @@ export default function App() {
       }
     }, 180);
     return () => window.clearTimeout(timer);
-  }, [state]);
+  }, [state, googleUser]);
 
   useEffect(() => {
     const flush = () => {
+      if (!googleUser) return;
       try {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(latestStateRef.current));
       } catch {
@@ -237,7 +234,7 @@ export default function App() {
     };
     window.addEventListener('beforeunload', flush);
     return () => window.removeEventListener('beforeunload', flush);
-  }, []);
+  }, [googleUser]);
 
   useEffect(() => {
     try {
@@ -260,43 +257,54 @@ export default function App() {
     return () => unsubscribe();
   }, []);
 
-  // Load user's private Firestore ledger once when authenticated
+  // Load user's active Firestore ledger (shared workspace if invited, otherwise private)
   useEffect(() => {
     let active = true;
     if (!authReady || !googleUser) {
       setCloudNeedsUpload(false);
+      setSharedWorkspace(null);
+      if (authReady && !googleUser) {
+        setState(createEmptyLedgerState());
+      }
       return;
     }
     const uid = googleUser.uid;
+    const email = googleUser.email;
     setCloudBusy(true);
     void saveUserProfile(googleUser)
-      .then(() => loadLedgerFromFirestore(uid))
-      .then((res) => {
-        if (!active) return;
+      .then(() => lookupSharedWorkspaceInvite(email))
+      .then(async (invite) => {
+        if (!active) return null;
+        setSharedWorkspace(invite);
+        const targetUid = !usePersonalWorkspace && invite ? invite.ownerId : uid;
+        return { invite, res: await loadLedgerFromFirestore(targetUid) };
+      })
+      .then((payload) => {
+        if (!active || !payload) return;
+        const { res } = payload;
         if (res.hasCloudData) {
           setCloudNeedsUpload(false);
-          setState((prev) => {
-            const loadedPurchases = res.state.purchases ?? prev.purchases;
-            const rawStockLM = res.state.stockLM
-              ? res.state.stockLM.map(repairStockItem)
-              : prev.stockLM;
-            const syncedLM = syncLMPurchasesToStockLM(loadedPurchases, rawStockLM);
-            return {
-              ...prev,
-              ...res.state,
-              purchases: loadedPurchases,
-              stockLM: syncedLM.stockLM,
-              stockSilver: res.state.stockSilver
-                ? res.state.stockSilver.map(repairStockItem)
-                : prev.stockSilver,
-              pengeluaranCash: res.state.pengeluaranCash
-                ? repairCashExpenseEntries(res.state.pengeluaranCash)
-                : prev.pengeluaranCash,
-              pengeluaranBekasi: res.state.pengeluaranBekasi
-                ? res.state.pengeluaranBekasi.map(repairShiftedBekasiEntry)
-                : prev.pengeluaranBekasi,
-              lastUpdated: new Date().toISOString(),
-            };
+          const base = createEmptyLedgerState();
+          const loadedPurchases = res.state.purchases ?? [];
+          const rawStockLM = res.state.stockLM
+            ? res.state.stockLM.map(repairStockItem)
+            : [];
+          const syncedLM = syncLMPurchasesToStockLM(loadedPurchases, rawStockLM);
+          setState({
+            ...base,
+            ...res.state,
+            purchases: loadedPurchases,
+            stockLM: syncedLM.stockLM,
+            stockSilver: res.state.stockSilver
+              ? res.state.stockSilver.map(repairStockItem)
+              : [],
+            pengeluaranCash: res.state.pengeluaranCash
+              ? repairCashExpenseEntries(res.state.pengeluaranCash)
+              : [],
+            pengeluaranBekasi: res.state.pengeluaranBekasi
+              ? res.state.pengeluaranBekasi.map(repairShiftedBekasiEntry)
+              : [],
+            lastUpdated: new Date().toISOString(),
           });
           if (res.linkedSpreadsheet && !linkedSpreadsheet) {
             setLinkedSpreadsheet({
@@ -306,6 +314,7 @@ export default function App() {
             });
           }
         } else {
+          setState(createEmptyLedgerState());
           setCloudNeedsUpload(true);
         }
       })
@@ -319,7 +328,7 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, [authReady, googleUser?.uid]);
+  }, [authReady, googleUser?.uid, googleUser?.email, usePersonalWorkspace]);
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -337,19 +346,19 @@ export default function App() {
   };
 
   const runCloud = (fn: (uid: string) => Promise<unknown>) => {
-    if (!googleUser) return;
-    fn(googleUser.uid).catch((err) => {
+    if (!activeWorkspaceUid) return;
+    fn(activeWorkspaceUid).catch((err) => {
       console.error('Cloud sync failed:', err);
       showToast('Gagal menyimpan perubahan ke Firestore. Perubahan tetap tersimpan lokal.');
     });
   };
 
   const handleUploadLocalToCloud = async () => {
-    if (!googleUser) return;
+    if (!activeWorkspaceUid) return;
     setCloudBusy(true);
     try {
       const count = await uploadFullLedgerToFirestore(
-        googleUser.uid,
+        activeWorkspaceUid,
         state,
         linkedSpreadsheet
           ? { spreadsheetId: linkedSpreadsheet.spreadsheetId, title: linkedSpreadsheet.title }
@@ -463,7 +472,14 @@ export default function App() {
     setIsSigningIn(true);
     setAuthNotice(null);
     try {
+      const prevUid = googleUser?.uid;
       const { user, accessToken } = await signInWithGoogle();
+      if (user.uid !== prevUid) {
+        setSharedWorkspace(null);
+        setUsePersonalWorkspace(false);
+        setCloudNeedsUpload(false);
+        setState(createEmptyLedgerState());
+      }
       setGoogleUser(user);
       setGoogleToken(accessToken);
       if (!accessToken) {
@@ -484,13 +500,53 @@ export default function App() {
     }
   };
 
+  const handleSwitchGoogleAccount = async () => {
+    setIsSigningIn(true);
+    setAuthNotice(null);
+    try {
+      const prevUid = googleUser?.uid;
+      const { user, accessToken } = await switchGoogleAccount();
+      if (user.uid !== prevUid) {
+        setSharedWorkspace(null);
+        setUsePersonalWorkspace(false);
+        setCloudNeedsUpload(false);
+        setState(createEmptyLedgerState());
+      }
+      setGoogleUser(user);
+      setGoogleToken(accessToken);
+      if (!accessToken) {
+        const msg = `Berhasil beralih ke ${user.email ?? 'akun baru'}, tetapi izin Google Drive & Sheets belum aktif. Centang izin Drive/Sheets saat login ulang.`;
+        setAuthNotice(msg);
+        showToast(msg);
+      } else {
+        showToast(`Beralih ke akun ${user.email ?? 'Google baru'}.`);
+      }
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Gagal mengganti akun Google.';
+      setAuthNotice(message);
+      showToast(message);
+    } finally {
+      setIsSigningIn(false);
+    }
+  };
+
   const handleGoogleSignOut = async () => {
     await signOutGoogle();
     setGoogleUser(null);
     setGoogleToken(null);
     setAuthNotice(null);
     setCloudNeedsUpload(false);
-    showToast('Akun Google dilepas dari aplikasi.');
+    setSharedWorkspace(null);
+    setUsePersonalWorkspace(false);
+    setState(createEmptyLedgerState());
+    try {
+      localStorage.removeItem(STORAGE_KEY);
+      localStorage.removeItem(LEGACY_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors safely
+    }
+    showToast('Akun Google dilepas dan data tampilan dikosongkan.');
   };
 
   const handleAuthExpired = () => {
@@ -541,7 +597,7 @@ export default function App() {
     };
     const appliedCount = selectedKeys ? selectedKeys.length : result.summary.length;
     setState(merged);
-    if (googleUser) {
+    if (activeWorkspaceUid) {
       const colMap: Record<SyncTabKey, string> = {
         rekapan: 'purchases',
         catatan: 'catatanMasak',
@@ -563,6 +619,7 @@ export default function App() {
           { pruneCollections }
         )
       );
+      setCloudNeedsUpload(false);
     }
     showToast(
       `Tarik data selesai dari "${spreadsheetTitle}" (${appliedCount} tab diperbarui${lmSynced.added.length > 0 ? ` · +${lmSynced.added.length} LM otomatis ke Stock LM` : ''}).`
@@ -579,11 +636,18 @@ export default function App() {
     setIsQuickSyncing(true);
     setAuthNotice(null);
     try {
-      let token = getValidCachedAccessToken() ?? googleToken;
+      let token = getValidCachedAccessToken(googleUser?.email) ?? googleToken;
       if (!token) {
         setIsSigningIn(true);
         try {
+          const prevUid = googleUser?.uid;
           const authRes = await ensureGoogleSheetsAccessToken(googleUser?.email);
+          if (authRes.user.uid !== prevUid) {
+            setSharedWorkspace(null);
+            setUsePersonalWorkspace(false);
+            setCloudNeedsUpload(false);
+            showToast(`Beralih ke akun ${authRes.user.email ?? 'Google baru'}.`);
+          }
           setGoogleUser(authRes.user);
           setGoogleToken(authRes.accessToken);
           token = authRes.accessToken;
@@ -711,29 +775,32 @@ export default function App() {
     showToast('Catatan masak dihapus.');
   };
 
-  const handleSaveStockBuy = (item: StockItem, isEdit: boolean) => {
+  const handleSaveStockBuy = (
+    item: StockItem,
+    isEdit: boolean,
+    updatedPurchase?: GoldPurchase
+  ) => {
     const key = item.kind === 'LM' ? 'stockLM' : 'stockSilver';
     touch((prev) => ({
       ...prev,
       [key]: isEdit
         ? prev[key].map((s) => (s.id === item.id ? item : s))
         : [...prev[key], item],
+      purchases: updatedPurchase
+        ? prev.purchases.map((p) => (p.id === updatedPurchase.id ? updatedPurchase : p))
+        : prev.purchases,
     }));
-    runCloud((uid) => upsertStockDoc(uid, item));
+    runCloud(async (uid) => {
+      await upsertStockDoc(uid, item);
+      if (updatedPurchase) await upsertPurchaseDoc(uid, updatedPurchase);
+    });
     showToast(
       isEdit
-        ? `Stok ${item.kode} diperbarui.`
+        ? updatedPurchase
+          ? `Stok ${item.kode} & Rekapan Pembelian diperbarui.`
+          : `Stok ${item.kode} diperbarui.`
         : `Pembelian ${item.kind === 'LM' ? 'Stock LM' : 'Silver King'} (${item.kode}) tercatat.`
     );
-  };
-
-  const handleInlineUpdateStock = (item: StockItem) => {
-    const key = item.kind === 'LM' ? 'stockLM' : 'stockSilver';
-    touch((prev) => ({
-      ...prev,
-      [key]: prev[key].map((s) => (s.id === item.id ? item : s)),
-    }));
-    runCloud((uid) => upsertStockDoc(uid, item));
   };
 
   const handleImportCatatanCSV = async (file: File) => {
@@ -915,10 +982,16 @@ export default function App() {
   };
 
   const handleConfirmReset = () => {
-    setState(createInitialLedgerState());
+    setState(createEmptyLedgerState());
+    try {
+      localStorage.removeItem(STORAGE_KEY);
+      localStorage.removeItem(LEGACY_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors safely
+    }
     setConfirmResetOpen(false);
     setActiveSheet('dashboard');
-    showToast('Data dikembalikan ke spreadsheet awal (35 transaksi & 7 LM).');
+    showToast('Data lokal dikosongkan. Silakan Sinkron Sheets untuk memuat data.');
   };
 
   const sidebarCounts = useMemo(
@@ -947,7 +1020,7 @@ export default function App() {
       {/* Fixed Architectural Glass Backdrop from Semurni Emas Storefront Photo */}
       <div className="architectural-backdrop" aria-hidden="true">
         <img
-          src="./assets/aistudio/WhatsApp_Image_2026-12-28_at_12.26.48_4b2a4489.jpeg"
+          src="./assets/aistudio/Papan_Tanda_Semurni_Emas_Malam_Hari_a0489c6b.png"
           alt=""
           className="architectural-backdrop-photo"
         />
@@ -993,10 +1066,10 @@ export default function App() {
               </span>
               {googleUser ? (
                 <div
-                  className={`hidden items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11.5px] font-semibold backdrop-blur-md md:flex ${
+                  className={`hidden items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11.5px] font-semibold md:flex ${
                     googleToken
-                      ? 'border-[#34D399]/35 bg-[#0F2C20]/75 text-[#86EFAC]'
-                      : 'border-amber-400/40 bg-amber-950/70 text-amber-200'
+                      ? 'border-[#34D399]/35 bg-[#0F2C20]/82 text-[#86EFAC]'
+                      : 'border-amber-400/40 bg-amber-950/80 text-amber-200'
                   }`}
                 >
                   <GoogleLogoIcon className="h-3.5 w-3.5 shrink-0" />
@@ -1020,10 +1093,20 @@ export default function App() {
                   </button>
                   <button
                     type="button"
+                    onClick={() => void handleSwitchGoogleAccount()}
+                    disabled={isSigningIn}
+                    title="Ganti akun Google / Gmail"
+                    aria-label="Ganti akun Google"
+                    className="ml-0.5 rounded p-0.5 opacity-80 hover:bg-white/10 hover:text-white hover:opacity-100 disabled:opacity-40"
+                  >
+                    <ArrowLeftRight className="h-3 w-3" />
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => void handleGoogleSignOut()}
                     title="Keluar dari akun Google"
                     aria-label="Keluar dari akun Google"
-                    className="ml-0.5 rounded p-0.5 opacity-80 hover:bg-white/10 hover:text-white hover:opacity-100"
+                    className="rounded p-0.5 opacity-80 hover:bg-white/10 hover:text-white hover:opacity-100"
                   >
                     <LogOut className="h-3 w-3" />
                   </button>
@@ -1033,7 +1116,7 @@ export default function App() {
                   type="button"
                   onClick={() => void handleGoogleSignIn()}
                   disabled={isSigningIn}
-                  className="hidden h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-white/18 bg-white/8 px-3 text-[12px] font-semibold text-[#F4EFE4] backdrop-blur-md transition hover:bg-white/14 disabled:opacity-60 sm:inline-flex"
+                  className="hidden h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-white/18 bg-white/10 px-3 text-[12px] font-semibold text-[#F4EFE4] transition hover:bg-white/16 disabled:opacity-60 sm:inline-flex"
                 >
                   <GoogleLogoIcon className="h-3.5 w-3.5 shrink-0" />
                   {isSigningIn ? 'Masuk...' : 'Sign in Google'}
@@ -1049,10 +1132,10 @@ export default function App() {
                       : `Sambung cepat & tarik data dari "${linkedSpreadsheet.title}"`
                     : 'Pilih & hubungkan Google Spreadsheet'
                 }
-                className={`inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border px-3 text-[12px] font-bold backdrop-blur-md disabled:cursor-wait disabled:opacity-70 ${
+                className={`inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border px-3 text-[12px] font-bold disabled:cursor-wait disabled:opacity-70 ${
                   googleUser && googleToken
-                    ? 'border-[#34D399]/45 bg-[#0F2C20]/75 text-[#86EFAC] hover:bg-[#143B2B]/85'
-                    : 'border-[#E2C27A]/24 bg-white/8 text-[#F4EFE4] hover:bg-white/14'
+                    ? 'border-[#34D399]/45 bg-[#0F2C20]/82 text-[#86EFAC] hover:bg-[#143B2B]/90'
+                    : 'border-[#E2C27A]/24 bg-white/10 text-[#F4EFE4] hover:bg-white/16'
                 }`}
               >
                 {isQuickSyncing ? (
@@ -1075,7 +1158,7 @@ export default function App() {
                 onClick={() => setModal({ type: 'google_sync' })}
                 aria-label="Opsi Sinkronisasi Google Sheets"
                 title="Kelola file spreadsheet, preview tab, atau kirim data ke Sheets"
-                className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#E2C27A]/24 bg-white/8 text-[#F4EFE4] backdrop-blur-md transition hover:bg-white/14"
+                className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#E2C27A]/24 bg-white/10 text-[#F4EFE4] transition hover:bg-white/16"
               >
                 <Settings2 className="h-3.5 w-3.5" />
               </button>
@@ -1087,7 +1170,7 @@ export default function App() {
         {/* Main Viewport */}
         <main className="glass-stage mx-auto w-full max-w-[1440px] flex-1 px-4 py-5 sm:px-6">
           {authNotice && (
-            <div className="mb-4 flex items-start justify-between gap-3 rounded-xl border border-amber-300/45 bg-amber-950/80 px-4 py-3 text-[12.5px] leading-relaxed text-amber-100 backdrop-blur-md">
+            <div className="mb-4 flex items-start justify-between gap-3 rounded-xl border border-amber-300/45 bg-amber-950/90 px-4 py-3 text-[12.5px] leading-relaxed text-amber-100">
               <span>{authNotice}</span>
               <button
                 type="button"
@@ -1100,12 +1183,45 @@ export default function App() {
             </div>
           )}
 
-          {googleUser && cloudNeedsUpload && (
-            <div className="mb-4 flex flex-col items-start justify-between gap-3 rounded-xl border border-[#34D399]/35 bg-[#0F2A1E]/80 px-4 py-3 text-[12.5px] text-[#A7F3D0] backdrop-blur-xl sm:flex-row sm:items-center">
+          {authReady && !googleUser && (
+            <div className="mb-4 flex flex-col items-start justify-between gap-3 rounded-xl border border-[#E2C27A]/35 bg-[#17130C]/90 px-4 py-3 text-[12.5px] text-[#F4EFE4] sm:flex-row sm:items-center">
+              <div className="flex items-center gap-2.5">
+                <FileSpreadsheet className="h-4 w-4 shrink-0 text-[#F2CF78]" />
+                <span>
+                  Data masih kosong. Silakan <strong>Sign in Google</strong> lalu{' '}
+                  <strong>Sinkron Sheets</strong> untuk menampilkan data transaksi Anda.
+                </span>
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
+                <button
+                  type="button"
+                  disabled={isSigningIn}
+                  onClick={() => void handleGoogleSignIn()}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#E0B144] px-3 text-[12px] font-bold text-[#141008] hover:bg-[#ECC157] disabled:opacity-60"
+                >
+                  <GoogleLogoIcon className="h-3.5 w-3.5 shrink-0" />
+                  {isSigningIn ? 'Masuk...' : 'Sign in Google'}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {googleUser &&
+            cloudNeedsUpload &&
+            (state.purchases.length > 0 ||
+              state.catatanMasak.length > 0 ||
+              state.stockLM.length > 0 ||
+              state.stockSilver.length > 0 ||
+              state.pengeluaranCash.length > 0 ||
+              state.pengeluaranBekasi.length > 0) && (
+            <div className="mb-4 flex flex-col items-start justify-between gap-3 rounded-xl border border-[#34D399]/35 bg-[#0F2A1E]/90 px-4 py-3 text-[12.5px] text-[#A7F3D0] sm:flex-row sm:items-center">
               <div className="flex items-center gap-2.5">
                 <CloudUpload className="h-4 w-4 shrink-0" />
                 <span>
-                  Akun Firestore Anda masih kosong. Simpan <strong>{state.purchases.length} transaksi pembelian</strong> dan data lokal ke cloud sekarang?
+                  {!usePersonalWorkspace && sharedWorkspace
+                    ? `Ruang kerja bersama (${sharedWorkspace.ownerEmail}) masih kosong.`
+                    : `Akun Firestore (${googleUser.email}) masih kosong.`}{' '}
+                  Simpan <strong>{state.purchases.length} transaksi pembelian</strong> dan data lokal ke cloud sekarang?
                 </span>
               </div>
               <button
@@ -1172,7 +1288,6 @@ export default function App() {
                     items={state.stockLM}
                     purchases={state.purchases}
                     onOpenModal={setModal}
-                    onUpdateItem={handleInlineUpdateStock}
                     onDeleteItem={(id) => handleDeleteStock('LM', id)}
                     onImportCSV={(file) => handleImportStockCSV('LM', file)}
                   />
@@ -1184,7 +1299,6 @@ export default function App() {
                     items={state.stockSilver}
                     purchases={state.purchases}
                     onOpenModal={setModal}
-                    onUpdateItem={handleInlineUpdateStock}
                     onDeleteItem={(id) => handleDeleteStock('SILVER', id)}
                     onImportCSV={(file) => handleImportStockCSV('SILVER', file)}
                   />
@@ -1244,8 +1358,12 @@ export default function App() {
               isSigningIn={isSigningIn}
               authNotice={authNotice}
               onSignIn={handleGoogleSignIn}
+              onSwitchAccount={handleSwitchGoogleAccount}
               onSignOut={handleGoogleSignOut}
               onAuthExpired={handleAuthExpired}
+              sharedWorkspace={sharedWorkspace}
+              usePersonalWorkspace={usePersonalWorkspace}
+              onTogglePersonalWorkspace={setUsePersonalWorkspace}
               linkedSpreadsheet={linkedSpreadsheet}
               onLinkSpreadsheet={setLinkedSpreadsheet}
               state={state}
@@ -1259,9 +1377,9 @@ export default function App() {
           <Suspense fallback={null}>
             <ConfirmDialog
               open
-              title="Reset Data Spreadsheet Awal?"
-              message="Semua perubahan lokal akan diganti kembali dengan 35 transaksi pembelian emas dari file CSV awal serta 7 keping Stock LM turunannya. Sheet 3, 5, 6, dan 7 akan kembali kosong."
-              confirmLabel="Ya, Reset Data"
+              title="Kosongkan Data Lokal?"
+              message="Semua data tampilan lokal di perangkat ini akan dikosongkan. Data yang sudah tersimpan di Firestore atau Google Sheets tetap aman dan dapat dimuat ulang dengan Sign in Google / Sinkron Sheets."
+              confirmLabel="Ya, Kosongkan"
               onConfirm={handleConfirmReset}
               onCancel={() => setConfirmResetOpen(false)}
             />

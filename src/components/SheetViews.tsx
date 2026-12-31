@@ -8,7 +8,6 @@ import {
   Plus,
   Receipt,
   Tag,
-  Trash2,
 } from 'lucide-react';
 import {
   AsumsiConfig,
@@ -21,12 +20,10 @@ import {
   StockKind,
 } from '../types/ledger';
 import {
-  applyInlineStockFieldUpdate,
   computeAsumsiMasak,
   computeBekasiSummary,
   computeCashBalanceSummary,
   computeStockSummary,
-  EditableStockField,
   filterByDateAndQuery,
   getCatatanPaymentMethod,
   getExpensePaymentMethod,
@@ -48,6 +45,7 @@ import {
   formatRupiah,
 } from '../utils/formatters';
 import { FilterToolbar } from './FilterToolbar';
+import { HoldToDeleteButton } from './HoldToDeleteButton';
 import { MagneticButton } from './MagneticButton';
 import { ScrollReveal } from './ScrollReveal';
 
@@ -152,7 +150,7 @@ function ExpandableRincianSection({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[60] flex bg-[#0F0C07]/70 p-2 backdrop-blur-[2px] sm:p-3.5"
+      className="fixed inset-0 z-[60] flex bg-[#0F0C07]/76 p-2 sm:p-3.5"
       onClick={onClose}
     >
       <section
@@ -713,14 +711,10 @@ export function RekapanPembelianView({
                               <Pencil className="h-3 w-3" />
                               Edit
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => onDeletePurchase(p.id)}
-                              aria-label={`Hapus pembelian ${p.kode}`}
-                              className="rounded p-1 text-[#A0947D] hover:bg-red-50 hover:text-[#B91C1C]"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
+                            <HoldToDeleteButton
+                              onConfirm={() => onDeletePurchase(p.id)}
+                              ariaLabel={`Hapus pembelian ${p.kode}`}
+                            />
                           </div>
                         </td>
                       </tr>
@@ -1958,14 +1952,10 @@ export function CatatanMasakView({
                             <Pencil className="h-3 w-3" />
                             Edit
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => onDeleteEntry(c.id)}
-                            aria-label={`Hapus catatan masak ${c.kodeMasak}`}
-                            className="rounded p-1 text-[#A0947D] hover:bg-red-50 hover:text-[#B91C1C]"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
+                          <HoldToDeleteButton
+                            onConfirm={() => onDeleteEntry(c.id)}
+                            ariaLabel={`Hapus catatan masak ${c.kodeMasak}`}
+                          />
                         </div>
                       </td>
                     </tr>
@@ -2029,87 +2019,11 @@ export function CatatanMasakView({
    SHEET 4 & 5: STOCK LM & STOCK SILVER KING
    ========================================================================= */
 
-function InlineStockCell({
-  displayValue,
-  rawEditValue,
-  align = 'left',
-  placeholder = '-',
-  numeric = false,
-  className = '',
-  onCommit,
-}: {
-  displayValue: string;
-  rawEditValue: string;
-  align?: 'left' | 'right';
-  placeholder?: string;
-  numeric?: boolean;
-  className?: string;
-  onCommit: (nextVal: string) => void;
-}) {
-  const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState(rawEditValue);
-
-  const startEdit = () => {
-    setDraft(rawEditValue);
-    setEditing(true);
-  };
-
-  const commit = () => {
-    setEditing(false);
-    if (draft.trim() !== rawEditValue.trim()) {
-      onCommit(draft);
-    }
-  };
-
-  if (editing) {
-    return (
-      <input
-        type={numeric ? 'number' : 'text'}
-        min={numeric ? '0' : undefined}
-        autoFocus
-        value={draft}
-        placeholder={placeholder}
-        onClick={(e) => e.stopPropagation()}
-        onChange={(e) => setDraft(e.target.value)}
-        onBlur={commit}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter') {
-            e.currentTarget.blur();
-          } else if (e.key === 'Escape') {
-            setDraft(rawEditValue);
-            setEditing(false);
-          }
-        }}
-        className={`h-7 w-full min-w-[82px] rounded border border-[#C99B34] bg-white px-1.5 text-[11.5px] text-[#1A1610] outline-none ring-2 ring-[#C99B34]/20 ${
-          align === 'right' ? 'font-num text-right' : 'text-left'
-        } ${className}`}
-      />
-    );
-  }
-
-  return (
-    <button
-      type="button"
-      onClick={(e) => {
-        e.stopPropagation();
-        startEdit();
-      }}
-      title="Klik untuk mengedit langsung"
-      className={`group inline-flex min-h-[26px] w-full items-center rounded border border-transparent px-1.5 py-0.5 text-[11.5px] transition hover:border-[#D9C79E] hover:bg-[#FFFDF5] ${
-        align === 'right' ? 'font-num justify-end text-right' : 'justify-start text-left'
-      } ${className}`}
-    >
-      <span className={displayValue ? '' : 'text-[#A0947D]'}>{displayValue || placeholder}</span>
-    </button>
-  );
-}
-
 export function StockView({
   kind,
   items,
   purchases = [],
   onOpenModal,
-  onUpdateItem,
   onDeleteItem,
   onImportCSV,
 }: {
@@ -2117,14 +2031,9 @@ export function StockView({
   items: StockItem[];
   purchases?: GoldPurchase[];
   onOpenModal: (req: ModalRequest) => void;
-  onUpdateItem?: (item: StockItem) => void;
   onDeleteItem: (id: string) => void;
   onImportCSV?: (file: File) => void;
 }) {
-  const handleInlineEdit = (item: StockItem, field: EditableStockField, rawValue: string) => {
-    if (!onUpdateItem) return;
-    onUpdateItem(applyInlineStockFieldUpdate(item, field, rawValue));
-  };
   const f = useSheetFilter();
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'TERSEDIA' | 'TERJUAL'>('ALL');
   const [paymentFilter, setPaymentFilter] = useState<PaymentFilterKey>('ALL');
@@ -2136,9 +2045,12 @@ export function StockView({
 
   const summary = useMemo(() => computeStockSummary(items), [items]);
 
-  const adminByStockId = useMemo(() => {
-    const map = new Map<string, number>();
-    if (purchases.length === 0) return map;
+  const { adminByStockId, linkedPurchaseByStockId } = useMemo(() => {
+    const adminMap = new Map<string, number>();
+    const linkedMap = new Map<string, GoldPurchase>();
+    if (purchases.length === 0) {
+      return { adminByStockId: adminMap, linkedPurchaseByStockId: linkedMap };
+    }
     const byId = new Map<string, GoldPurchase>();
     for (const p of purchases) byId.set(p.id, p);
     const usedPurchaseIds = new Set<string>();
@@ -2151,8 +2063,9 @@ export function StockView({
       const matched = byId.get(item.sourcePurchaseId);
       if (matched) {
         usedPurchaseIds.add(matched.id);
+        linkedMap.set(item.id, matched);
         const adm = getPurchaseAdminFee(matched);
-        if (adm > 0) map.set(item.id, adm);
+        if (adm > 0) adminMap.set(item.id, adm);
       }
     }
 
@@ -2171,14 +2084,15 @@ export function StockView({
         );
         if (matched) {
           usedPurchaseIds.add(matched.id);
+          linkedMap.set(item.id, matched);
           const adm = getPurchaseAdminFee(matched);
-          if (adm > 0) map.set(item.id, adm);
+          if (adm > 0) adminMap.set(item.id, adm);
         }
       }
 
       // Pass 3: tolerant fallback for imported/edited rows (same date + weight/nominal tolerance)
       for (const item of items) {
-        if (map.has(item.id)) continue;
+        if (linkedMap.has(item.id)) continue;
         if (item.sourcePurchaseId && byId.has(item.sourcePurchaseId)) continue;
         const iKode = normKode(item.kode);
         const matched = purchases.find(
@@ -2194,12 +2108,13 @@ export function StockView({
         );
         if (matched) {
           usedPurchaseIds.add(matched.id);
+          linkedMap.set(item.id, matched);
           const adm = getPurchaseAdminFee(matched);
-          if (adm > 0) map.set(item.id, adm);
+          if (adm > 0) adminMap.set(item.id, adm);
         }
       }
     }
-    return map;
+    return { adminByStockId: adminMap, linkedPurchaseByStockId: linkedMap };
   }, [items, purchases, kind]);
 
   const getItemAdmin = (id: string) => adminByStockId.get(id) || 0;
@@ -2590,7 +2505,7 @@ export function StockView({
               expanded ? 'min-h-0 flex-1' : 'max-h-[68vh]'
             }`}
           >
-            <table className="w-full min-w-[1320px] text-[11.5px]">
+            <table className="w-full min-w-[1390px] text-[11.5px]">
               <thead className="sticky top-0 z-10 shadow-[0_1px_0_0_#E6DFD0]">
                 <tr className="border-b border-[#E6DFD0] bg-[#FAF7F0] text-left text-[10.5px] font-bold text-[#5C513D]">
                   <th className="px-2.5 py-2.5">NO</th>
@@ -2598,6 +2513,7 @@ export function StockView({
                   <th className="px-2.5 py-2.5">NO. NOTA</th>
                   <th className="px-2.5 py-2.5">{kind === 'LM' ? 'KODE EMAS' : 'KODE / SERI'}</th>
                   <th className="px-2.5 py-2.5">BRAND</th>
+                  <th className="px-2.5 py-2.5">TAHUN</th>
                   <th className="px-2.5 py-2.5 text-right">BERAT</th>
                   <th className="px-2.5 py-2.5 text-right">MODAL</th>
                   <th className="px-2.5 py-2.5 text-right text-[#7F590C]">ADMIN</th>
@@ -2615,68 +2531,31 @@ export function StockView({
                 {filtered.map((item) => {
                   const isAvailable = item.status === 'TERSEDIA';
                   const admin = getItemAdmin(item.id);
+                  const linkedNota =
+                    item.nomorNotaJual ||
+                    (kind === 'LM' ? linkedPurchaseByStockId.get(item.id)?.kode || '' : '');
                   return (
                     <tr
                       key={item.id}
-                      onClick={() => {
-                        if (isAvailable) onOpenModal({ type: sellType, itemId: item.id });
-                      }}
                       className={`transition-colors ${
-                        isAvailable
-                          ? 'cursor-pointer hover:bg-[#FCF6E6]'
-                          : 'bg-[#FAF9F6] text-[#6B5F49]'
+                        isAvailable ? 'hover:bg-[#FCF6E6]' : 'bg-[#FAF9F6] text-[#6B5F49]'
                       }`}
-                      title={
-                        isAvailable
-                          ? 'Klik baris ini untuk langsung menjual item'
-                          : 'Item sudah terjual'
-                      }
                     >
                       <td className="font-num px-2.5 py-2">{item.no}</td>
                       <td className="font-num whitespace-nowrap px-2.5 py-2">
                         {formatDateID(item.tanggalBeli)}
                       </td>
-                      <td
-                        className="whitespace-nowrap px-1.5 py-1.5"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        {onUpdateItem ? (
-                          <InlineStockCell
-                            displayValue={item.nomorNotaJual || ''}
-                            rawEditValue={item.nomorNotaJual || ''}
-                            placeholder="-"
-                            className="font-num text-[#3C3325]"
-                            onCommit={(val) => handleInlineEdit(item, 'nomorNotaJual', val)}
-                          />
-                        ) : (
-                          <span className="font-num px-1 text-[#3C3325]">
-                            {item.nomorNotaJual || '-'}
-                          </span>
-                        )}
+                      <td className="font-num whitespace-nowrap px-2.5 py-2 text-[#3C3325]">
+                        {linkedNota || '-'}
                       </td>
-                      <td className="whitespace-nowrap px-2.5 py-2">
-                        <span className="font-num block font-semibold leading-tight text-[#1A1610]">
-                          {item.kode}
-                        </span>
-                        <span className="block text-[10.5px] leading-tight text-[#7D7058]">
-                          {item.tahunSeri}
-                        </span>
+                      <td className="font-num whitespace-nowrap px-2.5 py-2 font-semibold text-[#1A1610]">
+                        {item.kode}
                       </td>
-                      <td
-                        className="whitespace-nowrap px-1.5 py-1.5 font-medium text-[#1A1610]"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        {onUpdateItem ? (
-                          <InlineStockCell
-                            displayValue={item.brand}
-                            rawEditValue={item.brand}
-                            placeholder="Brand"
-                            className="font-medium text-[#1A1610]"
-                            onCommit={(val) => handleInlineEdit(item, 'brand', val)}
-                          />
-                        ) : (
-                          item.brand
-                        )}
+                      <td className="whitespace-nowrap px-2.5 py-2 font-medium text-[#1A1610]">
+                        {item.brand}
+                      </td>
+                      <td className="font-num whitespace-nowrap px-2.5 py-2 text-[#3C3325]">
+                        {item.tahunSeri || '-'}
                       </td>
                       <td className="font-num whitespace-nowrap px-2.5 py-2 text-right font-semibold text-[#1A1610]">
                         {formatGram(item.beratGram, 2)}
@@ -2698,22 +2577,8 @@ export function StockView({
                       >
                         {formatRupiah(item.nominalBeli + admin)}
                       </td>
-                      <td
-                        className="font-num whitespace-nowrap px-1.5 py-1.5 text-right text-[#6B5F49]"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        {onUpdateItem ? (
-                          <InlineStockCell
-                            displayValue={formatRupiah(item.hargaBeliPerGram)}
-                            rawEditValue={String(item.hargaBeliPerGram || '')}
-                            align="right"
-                            numeric
-                            className="text-[#6B5F49]"
-                            onCommit={(val) => handleInlineEdit(item, 'hargaBeliPerGram', val)}
-                          />
-                        ) : (
-                          formatRupiah(item.hargaBeliPerGram)
-                        )}
+                      <td className="font-num whitespace-nowrap px-2.5 py-2 text-right text-[#6B5F49]">
+                        {formatRupiah(item.hargaBeliPerGram)}
                       </td>
                       <td className="whitespace-nowrap px-2.5 py-2 font-bold">
                         {isAvailable ? (
@@ -2722,69 +2587,14 @@ export function StockView({
                           <span className="text-[#7F590C]">TERJUAL</span>
                         )}
                       </td>
-                      <td
-                        className="font-num whitespace-nowrap px-1.5 py-1.5 text-right"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        {onUpdateItem ? (
-                          <InlineStockCell
-                            displayValue={
-                              item.hargaJualPerGram ? formatRupiah(item.hargaJualPerGram) : ''
-                            }
-                            rawEditValue={
-                              item.hargaJualPerGram ? String(item.hargaJualPerGram) : ''
-                            }
-                            align="right"
-                            numeric
-                            placeholder="-"
-                            onCommit={(val) => handleInlineEdit(item, 'hargaJualPerGram', val)}
-                          />
-                        ) : item.hargaJualPerGram ? (
-                          formatRupiah(item.hargaJualPerGram)
-                        ) : (
-                          '-'
-                        )}
+                      <td className="font-num whitespace-nowrap px-2.5 py-2 text-right">
+                        {item.hargaJualPerGram ? formatRupiah(item.hargaJualPerGram) : '-'}
                       </td>
-                      <td
-                        className="font-num whitespace-nowrap px-1.5 py-1.5 text-right font-semibold text-[#1A1610]"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        {onUpdateItem ? (
-                          <InlineStockCell
-                            displayValue={item.nominalJual ? formatRupiah(item.nominalJual) : ''}
-                            rawEditValue={item.nominalJual ? String(item.nominalJual) : ''}
-                            align="right"
-                            numeric
-                            placeholder="-"
-                            className="font-semibold text-[#1A1610]"
-                            onCommit={(val) => handleInlineEdit(item, 'nominalJual', val)}
-                          />
-                        ) : item.nominalJual ? (
-                          formatRupiah(item.nominalJual)
-                        ) : (
-                          '-'
-                        )}
+                      <td className="font-num whitespace-nowrap px-2.5 py-2 text-right font-semibold text-[#1A1610]">
+                        {item.nominalJual ? formatRupiah(item.nominalJual) : '-'}
                       </td>
-                      <td
-                        className="whitespace-nowrap px-1.5 py-1.5"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        {onUpdateItem ? (
-                          <div>
-                            <InlineStockCell
-                              displayValue={item.namaPembeli || ''}
-                              rawEditValue={item.namaPembeli || ''}
-                              placeholder="-"
-                              className="font-medium text-[#1A1610]"
-                              onCommit={(val) => handleInlineEdit(item, 'namaPembeli', val)}
-                            />
-                            {item.metodeBayarJual && (
-                              <span className="block px-1.5 text-[10px] text-[#7D7058]">
-                                {item.metodeBayarJual}
-                              </span>
-                            )}
-                          </div>
-                        ) : item.namaPembeli ? (
+                      <td className="whitespace-nowrap px-2.5 py-2">
+                        {item.namaPembeli ? (
                           <div>
                             <span className="block font-medium text-[#1A1610]">
                               {item.namaPembeli}
@@ -2861,14 +2671,10 @@ export function StockView({
                             <Pencil className="h-3 w-3" />
                             Edit
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => onDeleteItem(item.id)}
-                            aria-label={`Hapus ${item.kode}`}
-                            className="rounded p-1 text-[#A0947D] hover:bg-red-50 hover:text-[#B91C1C]"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
+                          <HoldToDeleteButton
+                            onConfirm={() => onDeleteItem(item.id)}
+                            ariaLabel={`Hapus ${item.kode}`}
+                          />
                         </div>
                       </td>
                     </tr>
@@ -2877,7 +2683,7 @@ export function StockView({
               </tbody>
               <tfoot>
                 <tr className="border-t-2 border-[#D8CCB2] bg-[#FAF7F0] font-bold text-[#1A1610]">
-                  <td colSpan={6} className="px-2.5 py-2.5">
+                  <td colSpan={7} className="px-2.5 py-2.5">
                     TOTAL ({filtered.length} item)
                   </td>
                   <td className="font-num whitespace-nowrap px-2.5 py-2.5 text-right">
@@ -3349,14 +3155,10 @@ export function ExpenseView({
                             <Pencil className="h-3 w-3" />
                             Edit
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => onDeleteEntry(e.id)}
-                            aria-label={`Hapus ${e.keterangan}`}
-                            className="rounded p-1 text-[#A0947D] hover:bg-red-50 hover:text-[#B91C1C]"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
+                          <HoldToDeleteButton
+                            onConfirm={() => onDeleteEntry(e.id)}
+                            ariaLabel={`Hapus ${e.keterangan}`}
+                          />
                         </div>
                       </td>
                     </tr>

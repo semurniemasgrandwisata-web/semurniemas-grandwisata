@@ -134,7 +134,7 @@ export function Sidebar({
     <>
       {mobileOpen && (
         <div
-          className="fixed inset-0 z-40 bg-black/55 backdrop-blur-[1px] lg:hidden"
+          className="fixed inset-0 z-40 bg-black/62 lg:hidden"
           onClick={onCloseMobile}
           aria-hidden="true"
         />
@@ -450,7 +450,7 @@ export function Sidebar({
             className="flex w-full items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-[11.5px] font-medium text-[#A89A7B] hover:bg-white/5 hover:text-[#EAE2D0]"
           >
             <RotateCcw className="h-3 w-3" />
-            Reset ke Data Spreadsheet Awal
+            Kosongkan Data Lokal
           </button>
         </div>
       </aside>

@@ -63,16 +63,16 @@ export function LiquidPill<T extends string>({
 
   const trackCls =
     variant === 'gold'
-      ? 'bg-black/35 ring-1 ring-[#E6C678]/26 backdrop-blur-xl shadow-[inset_0_1px_2px_rgba(0,0,0,0.4)]'
+      ? 'bg-black/45 ring-1 ring-[#E6C678]/26 shadow-[inset_0_1px_2px_rgba(0,0,0,0.4)]'
       : variant === 'ivory'
-      ? 'bg-white/8 ring-1 ring-white/18 backdrop-blur-xl shadow-[inset_0_1px_2px_rgba(0,0,0,0.35)]'
-      : 'bg-black/40 ring-1 ring-[#E6C678]/24 backdrop-blur-xl shadow-[inset_0_1px_2px_rgba(0,0,0,0.45)]';
+      ? 'bg-white/10 ring-1 ring-white/18 shadow-[inset_0_1px_2px_rgba(0,0,0,0.35)]'
+      : 'bg-black/50 ring-1 ring-[#E6C678]/24 shadow-[inset_0_1px_2px_rgba(0,0,0,0.45)]';
 
   const capsuleCls =
     variant === 'gold'
       ? 'bg-gradient-to-b from-[#E0B144] to-[#B07E14] shadow-[0_5px_16px_-2px_rgba(218,168,52,0.46),inset_0_1px_0_rgba(255,249,224,0.65)]'
       : variant === 'ivory'
-      ? 'bg-gradient-to-b from-white/24 to-white/10 shadow-[0_4px_14px_-2px_rgba(0,0,0,0.42),inset_0_1px_0_rgba(255,255,255,0.36)] ring-1 ring-white/30 backdrop-blur-md'
+      ? 'bg-gradient-to-b from-white/26 to-white/12 shadow-[0_4px_14px_-2px_rgba(0,0,0,0.42),inset_0_1px_0_rgba(255,255,255,0.36)] ring-1 ring-white/30'
       : 'bg-gradient-to-b from-[#3A2D17]/95 to-[#1B150B]/95 shadow-[0_5px_16px_-2px_rgba(0,0,0,0.58),inset_0_1px_0_rgba(246,212,126,0.42)] ring-1 ring-[#E6BC5A]/45';
 
   const activeTextCls =

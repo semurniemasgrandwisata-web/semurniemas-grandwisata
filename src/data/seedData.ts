@@ -832,6 +832,19 @@ export const SEED_STOCK_LM: StockItem[] = [
   }
 ];
 
+export function createEmptyLedgerState(): LedgerState {
+  return {
+    purchases: [],
+    asumsiConfig: { ...DEFAULT_ASUMSI_CONFIG },
+    catatanMasak: [],
+    stockLM: [],
+    stockSilver: [],
+    pengeluaranCash: [],
+    pengeluaranBekasi: [],
+    lastUpdated: new Date().toISOString(),
+  };
+}
+
 export function createInitialLedgerState(): LedgerState {
   return {
     purchases: SEED_PURCHASES.map((item) => ({ ...item })),

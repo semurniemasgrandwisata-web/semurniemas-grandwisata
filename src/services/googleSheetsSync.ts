@@ -59,6 +59,16 @@ async function apiFetch<T>(url: string, accessToken: string, init?: RequestInit)
     } catch {
       detail = await res.text();
     }
+    if (res.status === 403) {
+      throw new Error(
+        detail.toLowerCase().includes('permission') ||
+          detail.toLowerCase().includes('access') ||
+          detail.toLowerCase().includes('caller does not have') ||
+          !detail
+          ? 'Akun Gmail ini belum memiliki izin akses ke file spreadsheet tersebut. Bagikan spreadsheet ke email ini sebagai Editor atau klik Ganti Akun Google.'
+          : `${detail} (Pastikan spreadsheet sudah dibagikan ke akun Gmail ini sebagai Editor.)`
+      );
+    }
     throw new Error(detail || `Permintaan Google API gagal (${res.status}).`);
   }
   return (await res.json()) as T;
@@ -948,6 +958,1068 @@ export async function pullLedgerFromSpreadsheet(
   return result;
 }
 
+export function columnIndexToA1(index: number): string {
+  let n = index;
+  let col = '';
+  while (n >= 0) {
+    col = String.fromCharCode((n % 26) + 65) + col;
+    n = Math.floor(n / 26) - 1;
+  }
+  return col;
+}
+
+function asSheetsTextPreserveLeadingZero(val: string | undefined): string {
+  const s = String(val ?? '').trim();
+  if (!s) return '';
+  if (/^0\d+$/.test(s)) return `'${s}`;
+  return s;
+}
+
+function isFormulaCell(raw: unknown): boolean {
+  return typeof raw === 'string' && raw.trim().startsWith('=');
+}
+
+function normKeyPart(val: unknown): string {
+  return String(val ?? '')
+    .trim()
+    .toUpperCase()
+    .replace(/\s+/g, ' ');
+}
+
+function normKeyDate(raw: string): string {
+  return toISO(raw) || normKeyPart(raw);
+}
+
+function normKeyNum(raw: unknown): string {
+  if (typeof raw === 'number') return String(Math.round(raw * 1000));
+  const n = nonNegNum(String(raw ?? ''));
+  return String(Math.round(n * 1000));
+}
+
+export interface SheetColumnSpec<T> {
+  key: string;
+  defaultHeader: string;
+  predicates: Array<(h: string) => boolean>;
+  excludePredicates?: Array<(h: string) => boolean>;
+  value: (row: T, targetNo: number) => string | number;
+  preserveExistingNumber?: boolean;
+  isCoreDataColumn?: boolean;
+}
+
+export interface SheetWriteCell {
+  rowIndex: number; // 0-based
+  colIndex: number; // 0-based
+  value: string | number;
+}
+
+export interface NonDestructiveTabPlan {
+  sheetTitle: string;
+  sheetExistsWithHeaders: boolean;
+  headerRowIndex: number;
+  footerRowIndex: number; // -1 if no footer/summary row
+  referenceRowIndex: number; // last existing data row to inherit format, validation & formulas from (-1 if none)
+  maxColumnCount: number; // column width of header/reference row
+  formulaColumnIndicesFromAbove: number[]; // columns containing =FORMULA in referenceRowIndex
+  existingRowCount: number;
+  newRowCount: number;
+  insertRowsBeforeFooter: number;
+  insertAtRowIndex: number;
+  preservedFormulaCount: number;
+  skippedUnmatchedColumns: string[];
+  copyFormatTargets: number[]; // target 0-based row indices inheriting format & validation from referenceRowIndex
+  copyFormulaTargets: Array<{ rowIndex: number; colIndex: number }>; // target cells inheriting =FORMULA from referenceRowIndex
+  defaultHeaderWrite?: { rowIndex: number; values: string[] };
+  writes: SheetWriteCell[];
+}
+
+export function planNonDestructiveTabPush<T>(params: {
+  sheetTitle: string;
+  formulaRows: string[][];
+  formattedRows: string[][];
+  specs: Array<SheetColumnSpec<T>>;
+  appRows: T[];
+  minHeaderScore?: number;
+  appKeyFn: (row: T) => string;
+  sheetKeyFn: (formattedRow: string[], colMap: Record<string, number>) => string;
+  isRowFooterFn?: (formattedRow: string[], colMap: Record<string, number>) => boolean;
+}): NonDestructiveTabPlan {
+  const {
+    sheetTitle,
+    formulaRows,
+    formattedRows,
+    specs,
+    appRows,
+    minHeaderScore = 2,
+    appKeyFn,
+    sheetKeyFn,
+    isRowFooterFn,
+  } = params;
+
+  const maxLen = Math.max(formulaRows.length, formattedRows.length);
+
+  // Completely blank sheet: write default headers + all app rows once
+  if (maxLen === 0) {
+    const writes: SheetWriteCell[] = [];
+    appRows.forEach((row, rIdx) => {
+      specs.forEach((spec, cIdx) => {
+        const val = spec.value(row, rIdx + 1);
+        if (val !== '') {
+          writes.push({ rowIndex: rIdx + 1, colIndex: cIdx, value: val });
+        }
+      });
+    });
+    return {
+      sheetTitle,
+      sheetExistsWithHeaders: false,
+      headerRowIndex: 0,
+      footerRowIndex: -1,
+      referenceRowIndex: -1,
+      maxColumnCount: specs.length,
+      formulaColumnIndicesFromAbove: [],
+      existingRowCount: 0,
+      newRowCount: appRows.length,
+      insertRowsBeforeFooter: 0,
+      insertAtRowIndex: -1,
+      preservedFormulaCount: 0,
+      skippedUnmatchedColumns: [],
+      copyFormatTargets: [],
+      copyFormulaTargets: [],
+      defaultHeaderWrite: {
+        rowIndex: 0,
+        values: specs.map((s) => s.defaultHeader),
+      },
+      writes,
+    };
+  }
+
+  // Locate header row using spec predicates
+  const scoreRow = (norm: string[]) => {
+    let score = 0;
+    const used = new Set<number>();
+    for (const spec of specs) {
+      const idx = findIdx(
+        norm,
+        spec.predicates.map((pred) => (h: string) => {
+          if (spec.excludePredicates?.some((ex) => ex(h))) return false;
+          return pred(h);
+        }),
+        Array.from(used)
+      );
+      if (idx !== -1) {
+        used.add(idx);
+        score += 1;
+      }
+    }
+    return score;
+  };
+
+  const { rowIndex: headerRowIndex, score: hdrScore } = findHeaderRow(formattedRows, scoreRow);
+  const sheetExistsWithHeaders = hdrScore >= minHeaderScore;
+  const headerNorm = (formattedRows[headerRowIndex] || formulaRows[headerRowIndex] || []).map(
+    normHdr
+  );
+
+  const colMap: Record<string, number> = {};
+  const claimedCols = new Set<number>();
+  const skippedUnmatchedColumns: string[] = [];
+
+  if (sheetExistsWithHeaders) {
+    // Match exact/specific specs first in declared order
+    for (const spec of specs) {
+      const idx = findIdx(
+        headerNorm,
+        spec.predicates.map((pred) => (h: string) => {
+          if (spec.excludePredicates?.some((ex) => ex(h))) return false;
+          return pred(h);
+        }),
+        Array.from(claimedCols)
+      );
+      if (idx !== -1) {
+        colMap[spec.key] = idx;
+        claimedCols.add(idx);
+      } else {
+        skippedUnmatchedColumns.push(spec.defaultHeader);
+      }
+    }
+  } else {
+    // Fallback to positional default mapping only if header row could not be detected
+    specs.forEach((spec, idx) => {
+      colMap[spec.key] = idx;
+    });
+  }
+
+  const coreColIndices = specs
+    .filter((s) => s.isCoreDataColumn)
+    .map((s) => colMap[s.key])
+    .filter((i): i is number => typeof i === 'number' && i >= 0);
+
+  let footerRowIndex = -1;
+  let lastDataRowIndex = headerRowIndex;
+  let preservedFormulaCount = 0;
+  let existingRowCount = 0;
+  const existingKeyCounts = new Map<string, number>();
+  const availableTemplateRows: number[] = [];
+
+  for (let r = headerRowIndex + 1; r < maxLen; r += 1) {
+    const fRow = formulaRows[r] || [];
+    const dispRow = formattedRows[r] || [];
+
+    // Check summary/footer row (TOTAL / JUMLAH / SALDO AKHIR / etc.)
+    const rowLooksFooter = isRowFooterFn
+      ? isRowFooterFn(dispRow, colMap)
+      : dispRow.slice(0, 4).some((c) => isFooterSummary(String(c ?? '')));
+
+    if (rowLooksFooter) {
+      footerRowIndex = r;
+      break;
+    }
+
+    for (let c = 0; c < fRow.length; c += 1) {
+      if (isFormulaCell(fRow[c])) preservedFormulaCount += 1;
+    }
+
+    const hasCoreData = coreColIndices.some((cIdx) => {
+      const dispVal = String(dispRow[cIdx] ?? '').trim();
+      const rawVal = String(fRow[cIdx] ?? '').trim();
+      if (!dispVal && !rawVal) return false;
+      // Ignore pure formula placeholders evaluating to blank/zero when checking if a row is empty template
+      if (isFormulaCell(rawVal) && (!dispVal || /^[-0.,\sRP]+$/i.test(dispVal))) return false;
+      return true;
+    });
+
+    if (hasCoreData) {
+      lastDataRowIndex = r;
+      existingRowCount += 1;
+      const key = sheetKeyFn(dispRow, colMap);
+      if (key) {
+        existingKeyCounts.set(key, (existingKeyCounts.get(key) || 0) + 1);
+      }
+    } else {
+      // Pre-numbered or formula-bearing blank row we can safely fill without overwriting formulas
+      availableTemplateRows.push(r);
+    }
+  }
+
+  // Only push genuinely new app rows (multiset difference keeps duplicate-legit rows accurate)
+  const remainingExisting = new Map(existingKeyCounts);
+  const newAppRows: T[] = [];
+  for (const row of appRows) {
+    const key = appKeyFn(row);
+    const left = remainingExisting.get(key) || 0;
+    if (left > 0) {
+      remainingExisting.set(key, left - 1);
+      continue;
+    }
+    newAppRows.push(row);
+  }
+
+  const writes: SheetWriteCell[] = [];
+  let insertRowsBeforeFooter = 0;
+  let insertAtRowIndex = -1;
+
+  // Compute max existing NO so appended rows continue cleanly
+  const noColIdx = colMap['no'];
+  let runningNo = existingRowCount;
+  if (typeof noColIdx === 'number' && noColIdx >= 0) {
+    for (let r = headerRowIndex + 1; r <= lastDataRowIndex; r += 1) {
+      const n = Number.parseInt(
+        String(formattedRows[r]?.[noColIdx] ?? '').replace(/[^0-9]/g, ''),
+        10
+      );
+      if (Number.isFinite(n) && n > runningNo) runningNo = n;
+    }
+  }
+
+  // Split new rows into those filling template rows vs rows appended/inserted
+  const templateCandidates = availableTemplateRows.filter((r) => r > lastDataRowIndex);
+  const lastTemplateRow =
+    templateCandidates.length > 0
+      ? templateCandidates[templateCandidates.length - 1]
+      : lastDataRowIndex;
+  let nextAppendRow =
+    footerRowIndex !== -1
+      ? footerRowIndex
+      : Math.max(lastDataRowIndex + 1, lastTemplateRow + 1);
+  const rowsToInsertCount = Math.max(
+    0,
+    footerRowIndex !== -1 ? newAppRows.length - templateCandidates.length : 0
+  );
+  if (rowsToInsertCount > 0 && footerRowIndex !== -1) {
+    insertRowsBeforeFooter = rowsToInsertCount;
+    insertAtRowIndex = footerRowIndex;
+  }
+
+  // Inspect the row immediately above newly written rows to inherit its exact column flow, formulas & formatting
+  const referenceRowIndex = existingRowCount > 0 ? lastDataRowIndex : -1;
+  const referenceFormulaRow = referenceRowIndex >= 0 ? formulaRows[referenceRowIndex] || [] : [];
+  const headerLen = Math.max(
+    (formattedRows[headerRowIndex] || []).length,
+    (formulaRows[headerRowIndex] || []).length
+  );
+  const maxColumnCount = Math.max(headerLen, referenceFormulaRow.length, specs.length);
+  const formulaColsAbove = new Set<number>();
+  if (referenceRowIndex >= 0) {
+    for (let c = 0; c < referenceFormulaRow.length; c += 1) {
+      if (isFormulaCell(referenceFormulaRow[c])) {
+        formulaColsAbove.add(c);
+      }
+    }
+  }
+  const formulaColumnIndicesFromAbove = Array.from(formulaColsAbove).sort((a, b) => a - b);
+
+  const copyFormatTargets: number[] = [];
+  const copyFormulaTargets: Array<{ rowIndex: number; colIndex: number }> = [];
+
+  let usedTemplateCount = 0;
+  for (let i = 0; i < newAppRows.length; i += 1) {
+    const item = newAppRows[i];
+    let targetRowIndex: number;
+    let isInsertedRow = false;
+
+    if (usedTemplateCount < templateCandidates.length) {
+      targetRowIndex = templateCandidates[usedTemplateCount];
+      usedTemplateCount += 1;
+    } else {
+      targetRowIndex = nextAppendRow;
+      nextAppendRow += 1;
+      isInsertedRow = insertRowsBeforeFooter > 0 && targetRowIndex >= insertAtRowIndex;
+    }
+
+    if (referenceRowIndex >= 0) {
+      copyFormatTargets.push(targetRowIndex);
+    }
+
+    runningNo += 1;
+    const fRow = isInsertedRow ? [] : formulaRows[targetRowIndex] || [];
+
+    // Copy ANY formula column present in the row above (including custom user columns not in specs)
+    for (const fColIdx of formulaColumnIndicesFromAbove) {
+      const existingCell = fRow[fColIdx];
+      if (!isFormulaCell(existingCell)) {
+        copyFormulaTargets.push({ rowIndex: targetRowIndex, colIndex: fColIdx });
+        preservedFormulaCount += 1;
+      }
+    }
+
+    for (const spec of specs) {
+      const colIdx = colMap[spec.key];
+      if (typeof colIdx !== 'number' || colIdx < 0) continue;
+
+      const existingCell = fRow[colIdx];
+      // NEVER overwrite formula cells or columns that use a formula in the row above!
+      if (isFormulaCell(existingCell) || formulaColsAbove.has(colIdx)) {
+        if (isFormulaCell(existingCell)) preservedFormulaCount += 1;
+        continue;
+      }
+
+      // Preserve pre-numbered NO column values on template rows
+      if (spec.preserveExistingNumber && String(existingCell ?? '').trim().length > 0) {
+        continue;
+      }
+
+      const nextVal = spec.value(item, runningNo);
+      if (nextVal === '') continue;
+
+      // Never overwrite an already populated non-empty cell on a template row
+      if (!isInsertedRow && String(existingCell ?? '').trim().length > 0) {
+        continue;
+      }
+
+      writes.push({
+        rowIndex: targetRowIndex,
+        colIndex: colIdx,
+        value: nextVal,
+      });
+    }
+  }
+
+  return {
+    sheetTitle,
+    sheetExistsWithHeaders,
+    headerRowIndex,
+    footerRowIndex,
+    referenceRowIndex,
+    maxColumnCount,
+    formulaColumnIndicesFromAbove,
+    existingRowCount,
+    newRowCount: newAppRows.length,
+    insertRowsBeforeFooter,
+    insertAtRowIndex,
+    preservedFormulaCount,
+    skippedUnmatchedColumns,
+    copyFormatTargets,
+    copyFormulaTargets,
+    writes,
+  };
+}
+
+/**
+ * Builds Google Sheets batchUpdate requests that insert rows before any summary footer
+ * and copy exact formatting, data validation dropdowns, and formulas from the row above.
+ */
+export function buildInheritFromAboveRequests(
+  sheetId: number,
+  plan: NonDestructiveTabPlan
+): Array<Record<string, unknown>> {
+  const requests: Array<Record<string, unknown>> = [];
+
+  if (plan.insertRowsBeforeFooter > 0 && plan.insertAtRowIndex >= 0) {
+    requests.push({
+      insertDimension: {
+        range: {
+          sheetId,
+          dimension: 'ROWS',
+          startIndex: plan.insertAtRowIndex,
+          endIndex: plan.insertAtRowIndex + plan.insertRowsBeforeFooter,
+        },
+        inheritFromBefore: true,
+      },
+    });
+  }
+
+  if (plan.referenceRowIndex < 0 || plan.maxColumnCount <= 0) {
+    return requests;
+  }
+
+  // Group contiguous target rows for PASTE_FORMAT & PASTE_DATA_VALIDATION
+  const sortedFormatRows = Array.from(new Set(plan.copyFormatTargets)).sort((a, b) => a - b);
+  let rStart = -1;
+  let rEnd = -1;
+  const flushFormatRun = () => {
+    if (rStart < 0) return;
+    const source = {
+      sheetId,
+      startRowIndex: plan.referenceRowIndex,
+      endRowIndex: plan.referenceRowIndex + 1,
+      startColumnIndex: 0,
+      endColumnIndex: plan.maxColumnCount,
+    };
+    const destination = {
+      sheetId,
+      startRowIndex: rStart,
+      endRowIndex: rEnd + 1,
+      startColumnIndex: 0,
+      endColumnIndex: plan.maxColumnCount,
+    };
+    requests.push({
+      copyPaste: {
+        source,
+        destination,
+        pasteType: 'PASTE_FORMAT',
+        pasteOrientation: 'NORMAL',
+      },
+    });
+    requests.push({
+      copyPaste: {
+        source,
+        destination,
+        pasteType: 'PASTE_DATA_VALIDATION',
+        pasteOrientation: 'NORMAL',
+      },
+    });
+  };
+  for (const r of sortedFormatRows) {
+    if (rStart < 0) {
+      rStart = r;
+      rEnd = r;
+    } else if (r === rEnd + 1) {
+      rEnd = r;
+    } else {
+      flushFormatRun();
+      rStart = r;
+      rEnd = r;
+    }
+  }
+  flushFormatRun();
+
+  // Copy exact formulas from referenceRowIndex ONLY into formula columns (auto-shifting relative refs!)
+  const fByRow = new Map<number, number[]>();
+  for (const item of plan.copyFormulaTargets) {
+    const list = fByRow.get(item.rowIndex);
+    if (list) list.push(item.colIndex);
+    else fByRow.set(item.rowIndex, [item.colIndex]);
+  }
+  const fRowsSorted = Array.from(fByRow.keys()).sort((a, b) => a - b);
+  for (const targetRow of fRowsSorted) {
+    const cols = Array.from(new Set(fByRow.get(targetRow) || [])).sort((a, b) => a - b);
+    let cStart = -1;
+    let cEnd = -1;
+    const flushFormulaRun = () => {
+      if (cStart < 0) return;
+      requests.push({
+        copyPaste: {
+          source: {
+            sheetId,
+            startRowIndex: plan.referenceRowIndex,
+            endRowIndex: plan.referenceRowIndex + 1,
+            startColumnIndex: cStart,
+            endColumnIndex: cEnd + 1,
+          },
+          destination: {
+            sheetId,
+            startRowIndex: targetRow,
+            endRowIndex: targetRow + 1,
+            startColumnIndex: cStart,
+            endColumnIndex: cEnd + 1,
+          },
+          pasteType: 'PASTE_FORMULA',
+          pasteOrientation: 'NORMAL',
+        },
+      });
+    };
+    for (const c of cols) {
+      if (cStart < 0) {
+        cStart = c;
+        cEnd = c;
+      } else if (c === cEnd + 1) {
+        cEnd = c;
+      } else {
+        flushFormulaRun();
+        cStart = c;
+        cEnd = c;
+      }
+    }
+    flushFormulaRun();
+  }
+
+  return requests;
+}
+
+export function groupWritesIntoRanges(
+  sheetTitle: string,
+  writes: SheetWriteCell[],
+  defaultHeaderWrite?: { rowIndex: number; values: string[] }
+): Array<{ range: string; values: Array<Array<string | number>> }> {
+  const qTitle = `'${sheetTitle.replace(/'/g, "''")}'`;
+  const result: Array<{ range: string; values: Array<Array<string | number>> }> = [];
+
+  if (defaultHeaderWrite && defaultHeaderWrite.values.length > 0) {
+    const endCol = columnIndexToA1(defaultHeaderWrite.values.length - 1);
+    result.push({
+      range: `${qTitle}!A${defaultHeaderWrite.rowIndex + 1}:${endCol}${defaultHeaderWrite.rowIndex + 1}`,
+      values: [defaultHeaderWrite.values],
+    });
+  }
+
+  const byRow = new Map<number, SheetWriteCell[]>();
+  for (const w of writes) {
+    const list = byRow.get(w.rowIndex);
+    if (list) list.push(w);
+    else byRow.set(w.rowIndex, [w]);
+  }
+
+  const sortedRows = Array.from(byRow.keys()).sort((a, b) => a - b);
+  for (const rowIndex of sortedRows) {
+    const cells = (byRow.get(rowIndex) || []).sort((a, b) => a.colIndex - b.colIndex);
+    if (cells.length === 0) continue;
+
+    let runStart = cells[0].colIndex;
+    let runEnd = cells[0].colIndex;
+    let runValues: Array<string | number> = [cells[0].value];
+
+    const flush = () => {
+      const startCol = columnIndexToA1(runStart);
+      const endCol = columnIndexToA1(runEnd);
+      const r1 = rowIndex + 1;
+      result.push({
+        range:
+          runStart === runEnd
+            ? `${qTitle}!${startCol}${r1}`
+            : `${qTitle}!${startCol}${r1}:${endCol}${r1}`,
+        values: [runValues],
+      });
+    };
+
+    for (let i = 1; i < cells.length; i += 1) {
+      const c = cells[i];
+      if (c.colIndex === runEnd + 1) {
+        runEnd = c.colIndex;
+        runValues.push(c.value);
+      } else {
+        flush();
+        runStart = c.colIndex;
+        runEnd = c.colIndex;
+        runValues = [c.value];
+      }
+    }
+    flush();
+  }
+
+  return result;
+}
+
+const REKAPAN_SPECS: Array<SheetColumnSpec<GoldPurchase>> = [
+  {
+    key: 'no',
+    defaultHeader: 'NO',
+    predicates: [(h) => h === 'NO' || h === 'NOMOR'],
+    value: (_p, no) => no,
+    preserveExistingNumber: true,
+  },
+  {
+    key: 'tanggal',
+    defaultHeader: 'TANGGAL',
+    predicates: [(h) => h === 'TANGGAL' || h === 'TGL', (h) => /\bTANGGAL\b/.test(h)],
+    value: (p) => formatDateID(p.tanggal),
+    isCoreDataColumn: true,
+  },
+  {
+    key: 'kode',
+    defaultHeader: 'KODE NOTA',
+    predicates: [(h) => h === 'KODE NOTA' || h === 'KODE', (h) => /\bKODE\b/.test(h)],
+    excludePredicates: [(h) => h.includes('MASAK')],
+    value: (p) => p.kode,
+    isCoreDataColumn: true,
+  },
+  {
+    key: 'kadar',
+    defaultHeader: 'KADAR',
+    predicates: [(h) => h.includes('KADAR')],
+    value: (p) => p.kadar,
+  },
+  {
+    key: 'beratKotor',
+    defaultHeader: 'BERAT KOTOR',
+    predicates: [(h) => h.includes('KOTOR')],
+    value: (p) => p.beratKotor,
+  },
+  {
+    key: 'beratBersih',
+    defaultHeader: 'BERAT BERSIH',
+    predicates: [(h) => h.includes('BERSIH')],
+    value: (p) => p.beratBersih,
+    isCoreDataColumn: true,
+  },
+  {
+    key: 'selisihBatu',
+    defaultHeader: 'SELISIH BATU',
+    predicates: [(h) => h.includes('BATU') || h.includes('SELISIH')],
+    value: (p) => p.selisihBatu,
+  },
+  {
+    key: 'kategori',
+    defaultHeader: 'KATEGORI',
+    predicates: [(h) => h.includes('KATEGORI') || h.includes('JENIS')],
+    value: (p) => String(p.kategori || 'PERHIASAN').trim().toUpperCase(),
+  },
+  {
+    key: 'nominal',
+    defaultHeader: 'NOMINAL',
+    predicates: [
+      (h) => h === 'NOMINAL' || h === 'NOMINAL BELI',
+      (h) => /\bNOMINAL\b/.test(h),
+    ],
+    excludePredicates: [
+      (h) => h.includes('CASH') || h.includes('TUNAI') || h.includes('TRANSFER') || h.includes('TRANFER') || h.includes('JUAL') || h.includes('PEMBAYA') || h.includes('PEMBAYAR'),
+    ],
+    value: (p) => p.nominal,
+    isCoreDataColumn: true,
+  },
+  {
+    key: 'pembayaranCash',
+    defaultHeader: 'NOMINAL PEMBAYAYAN CASH',
+    predicates: [(h) => h.includes('CASH') || h.includes('TUNAI')],
+    value: (p) => p.pembayaranCash,
+  },
+  {
+    key: 'pembayaranTransferAdmin',
+    defaultHeader: 'NOMINAL PEMBAYAYARAN TRANSFER +ADMIN',
+    predicates: [(h) => h.includes('TRANSFER') || h.includes('TRANFER') || h.includes('ADMIN')],
+    value: (p) => p.pembayaranTransferAdmin,
+  },
+  {
+    key: 'nominalJualOP',
+    defaultHeader: 'NOMINAL JUAL +O:P',
+    predicates: [(h) => h.includes('JUAL') || h.includes('O:P')],
+    value: (p) => p.nominalJualOP,
+  },
+  {
+    key: 'kodeMasak',
+    defaultHeader: 'KODE MASAK',
+    predicates: [(h) => h.includes('MASAK')],
+    value: (p) => p.kodeMasak,
+  },
+  {
+    key: 'bank',
+    defaultHeader: 'BANK',
+    predicates: [(h) => h === 'BANK', (h) => /\bBANK\b/.test(h)],
+    value: (p) => String(p.bank || '-').trim().toUpperCase() || '-',
+  },
+  {
+    key: 'namaRekening',
+    defaultHeader: 'NAMA REKENING',
+    predicates: [(h) => h.includes('NAMA REKENING') || h.includes('NAMA REK'), (h) => h.includes('ATAS NAMA')],
+    value: (p) => String(p.namaRekening || '-').trim().toUpperCase() || '-',
+  },
+  {
+    key: 'nomorRekening',
+    defaultHeader: 'NOMOR REKENING',
+    predicates: [(h) => h.includes('NOMOR REKENING') || h.includes('NO REK') || h.includes('NO. REK')],
+    value: (p) => asSheetsTextPreserveLeadingZero(p.nomorRekening || '-'),
+  },
+  {
+    key: 'rekeningPengirim',
+    defaultHeader: 'REKENING PENGIRIM',
+    predicates: [(h) => h.includes('PENGIRIM') || h.includes('SUMBER')],
+    value: (p) =>
+      asSheetsTextPreserveLeadingZero(String(p.rekeningPengirim || '-').trim().toUpperCase() || '-'),
+  },
+];
+
+const CATATAN_SPECS: Array<SheetColumnSpec<CatatanMasak>> = [
+  {
+    key: 'no',
+    defaultHeader: 'NO',
+    predicates: [(h) => h === 'NO' || h === 'NOMOR'],
+    value: (_c, no) => no,
+    preserveExistingNumber: true,
+  },
+  {
+    key: 'tanggal',
+    defaultHeader: 'TANGGAL',
+    predicates: [(h) => h === 'TANGGAL' || h === 'TGL', (h) => /\bTANGGAL\b/.test(h)],
+    value: (c) => formatDateID(c.tanggal),
+    isCoreDataColumn: true,
+  },
+  {
+    key: 'kodeMasak',
+    defaultHeader: 'KODE MASAK',
+    predicates: [(h) => h.includes('KODE')],
+    value: (c) => c.kodeMasak,
+    isCoreDataColumn: true,
+  },
+  {
+    key: 'beratMasuk',
+    defaultHeader: 'BERAT MASUK',
+    predicates: [(h) => h.includes('MASUK')],
+    value: (c) => c.beratMasuk,
+    isCoreDataColumn: true,
+  },
+  {
+    key: 'beratHasil24k',
+    defaultHeader: 'HASIL 24K',
+    predicates: [(h) => h.includes('HASIL') || h.includes('24K')],
+    value: (c) => c.beratHasil24k,
+    isCoreDataColumn: true,
+  },
+  {
+    key: 'susutGram',
+    defaultHeader: 'SUSUT G',
+    predicates: [(h) => h.includes('SUSUT') && !h.includes('%')],
+    value: (c) => c.susutGram,
+  },
+  {
+    key: 'susutPersen',
+    defaultHeader: 'SUSUT %',
+    predicates: [(h) => h.includes('SUSUT') && h.includes('%')],
+    value: (c) => Number(c.susutPersen.toFixed(2)),
+  },
+  {
+    key: 'modalEmas',
+    defaultHeader: 'MODAL EMAS',
+    predicates: [(h) => h.includes('MODAL')],
+    value: (c) => c.modalEmas,
+  },
+  {
+    key: 'biayaMasak',
+    defaultHeader: 'BIAYA MASAK',
+    predicates: [(h) => h.includes('BIAYA')],
+    value: (c) => c.biayaMasak,
+  },
+  {
+    key: 'hargaJualPerGram',
+    defaultHeader: 'HARGA JUAL/G',
+    predicates: [(h) => h.includes('HARGA')],
+    value: (c) => c.hargaJualPerGram,
+  },
+  {
+    key: 'totalPenjualan',
+    defaultHeader: 'TOTAL PENJUALAN',
+    predicates: [(h) => h.includes('PENJUALAN') || h.includes('TOTAL JUAL')],
+    value: (c) => c.totalPenjualan,
+  },
+  {
+    key: 'labaBersih',
+    defaultHeader: 'LABA BERSIH',
+    predicates: [(h) => h.includes('LABA')],
+    value: (c) => c.labaBersih,
+  },
+  {
+    key: 'pembeli',
+    defaultHeader: 'PEMBELI',
+    predicates: [(h) => h.includes('PEMBELI')],
+    value: (c) => c.pembeli,
+  },
+  {
+    key: 'keterangan',
+    defaultHeader: 'KETERANGAN',
+    predicates: [(h) => h.includes('KETERANGAN') || h.includes('CATATAN')],
+    value: (c) => c.keterangan,
+  },
+];
+
+const isPerGramCol = (h: string) => /(\/\s*G(?:R|RAM)?\b|\bPER\s*G(?:R|RAM)?\b|\bG(?:R|RAM)\b)/.test(h);
+
+const STOCK_SPECS: Array<SheetColumnSpec<StockItem>> = [
+  {
+    key: 'no',
+    defaultHeader: 'NO',
+    predicates: [(h) => h === 'NO' || h === 'NOMOR'],
+    value: (_s, no) => no,
+    preserveExistingNumber: true,
+  },
+  {
+    key: 'tanggalBeli',
+    defaultHeader: 'TANGGAL BELI',
+    predicates: [
+      (h) => h.includes('BELI') && (h.includes('TANGGAL') || h.includes('TGL')),
+      (h) => /\b(TANGGAL|TGL)\b/.test(h) && !h.includes('JUAL') && !h.includes('TERJUAL'),
+    ],
+    value: (s) => formatDateID(s.tanggalBeli),
+    isCoreDataColumn: true,
+  },
+  {
+    key: 'nomorNotaJual',
+    defaultHeader: 'NO. NOTA',
+    predicates: [(h) => h.includes('NOTA')],
+    value: (s) => s.nomorNotaJual ?? '',
+  },
+  {
+    key: 'kode',
+    defaultHeader: 'KODE',
+    predicates: [(h) => h.includes('KODE')],
+    excludePredicates: [(h) => h.includes('NOTA')],
+    value: (s) => s.kode,
+    isCoreDataColumn: true,
+  },
+  {
+    key: 'brand',
+    defaultHeader: 'BRAND',
+    predicates: [(h) => h.includes('BRAND') || h.includes('MERK')],
+    value: (s) => s.brand,
+  },
+  {
+    key: 'tahunSeri',
+    defaultHeader: 'TAHUN',
+    predicates: [(h) => h.includes('TAHUN') || h.includes('SERI')],
+    value: (s) => s.tahunSeri,
+  },
+  {
+    key: 'beratGram',
+    defaultHeader: 'BERAT (G)',
+    predicates: [(h) => h.includes('BERAT')],
+    excludePredicates: [(h) => h.includes('HARGA') || h.includes('JUAL') || h.includes('BELI')],
+    value: (s) => s.beratGram,
+    isCoreDataColumn: true,
+  },
+  {
+    key: 'kadar',
+    defaultHeader: 'KADAR',
+    predicates: [(h) => h.includes('KADAR')],
+    value: (s) => s.kadar,
+  },
+  {
+    key: 'hargaBeliPerGram',
+    defaultHeader: 'HARGA BELI/G',
+    predicates: [
+      (h) => (h.includes('BELI') || h === 'HB' || h.startsWith('HB ')) && isPerGramCol(h),
+      (h) => (h.includes('HARGA BELI') || h.includes('HRG BELI')) && !h.includes('TOTAL'),
+      (h) => h.includes('BELI') && !h.includes('NOMINAL') && !h.includes('TOTAL') && !h.includes('TGL') && !h.includes('TANGGAL'),
+    ],
+    excludePredicates: [(h) => h.includes('JUAL')],
+    value: (s) => s.hargaBeliPerGram,
+  },
+  {
+    key: 'nominalBeli',
+    defaultHeader: 'NOMINAL BELI',
+    predicates: [
+      (h) => h.includes('NOMINAL BELI') || h.includes('TOTAL BELI') || h.includes('HARGA BELI TOTAL'),
+      (h) => h === 'MODAL' || h === 'TOTAL MODAL',
+    ],
+    value: (s) => s.nominalBeli,
+    isCoreDataColumn: true,
+  },
+  {
+    key: 'supplier',
+    defaultHeader: 'SUPPLIER',
+    predicates: [(h) => h.includes('SUPPLIER') || h.includes('SUPLIER') || h.includes('TOKO')],
+    value: (s) => s.supplier,
+  },
+  {
+    key: 'status',
+    defaultHeader: 'STATUS',
+    predicates: [
+      (h) => h === 'STATUS' || h.includes('STATUS'),
+      (h) => h.includes('KETERSEDIAAN') || h.includes('KONDISI') || h === 'STOK' || h === 'SOLD',
+    ],
+    value: (s) => s.status,
+  },
+  {
+    key: 'tanggalJual',
+    defaultHeader: 'TANGGAL JUAL',
+    predicates: [
+      (h) => (h.includes('TANGGAL') || h.includes('TGL') || h.includes('DATE')) && (h.includes('JUAL') || h.includes('SOLD')),
+    ],
+    value: (s) => (s.tanggalJual ? formatDateID(s.tanggalJual) : ''),
+  },
+  {
+    key: 'hargaJualPerGram',
+    defaultHeader: 'HARGA JUAL/G',
+    predicates: [
+      (h) => (h.includes('JUAL') || h === 'HJ' || h.startsWith('HJ ')) && isPerGramCol(h) && !h.includes('TOTAL'),
+      (h) => (h.includes('HARGA JUAL') || h.includes('HRG JUAL')) && !h.includes('TOTAL'),
+    ],
+    value: (s) => s.hargaJualPerGram ?? '',
+  },
+  {
+    key: 'nominalJual',
+    defaultHeader: 'NOMINAL JUAL',
+    predicates: [
+      (h) => (h.includes('NOMINAL JUAL') || h.includes('NOMINAL TERJUAL') || h.includes('TOTAL JUAL') || h.includes('TOTAL PENJUALAN')) && !isPerGramCol(h),
+    ],
+    value: (s) => s.nominalJual ?? '',
+  },
+  {
+    key: 'namaPembeli',
+    defaultHeader: 'PEMBELI',
+    predicates: [
+      (h) => h.includes('PEMBELI') || h.includes('BUYER') || h.includes('CUSTOMER'),
+      (h) => h.includes('DIJUAL KE') || h.includes('JUAL KE') || h.includes('PENERIMA'),
+    ],
+    value: (s) => s.namaPembeli ?? '',
+  },
+  {
+    key: 'laba',
+    defaultHeader: 'LABA',
+    predicates: [(h) => h.includes('LABA') || h.includes('PROFIT') || h.includes('UNTUNG')],
+    value: (s) => s.laba ?? '',
+  },
+  {
+    key: 'metodeBayarJual',
+    defaultHeader: 'METODE BAYAR',
+    predicates: [(h) => h.includes('METODE') || h.includes('BAYAR')],
+    value: (s) => s.metodeBayarJual ?? '',
+  },
+];
+
+const CASH_SPECS: Array<SheetColumnSpec<ExpenseEntry>> = [
+  {
+    key: 'no',
+    defaultHeader: 'NO',
+    predicates: [(h) => h === 'NO' || h === 'NOMOR'],
+    value: (_e, no) => no,
+    preserveExistingNumber: true,
+  },
+  {
+    key: 'tanggal',
+    defaultHeader: 'TANGGAL',
+    predicates: [(h) => h === 'TANGGAL' || h === 'TGL', (h) => /\b(TANGGAL|TGL)\b/.test(h)],
+    value: (e) => formatDateID(e.tanggal),
+    isCoreDataColumn: true,
+  },
+  {
+    key: 'kodeNota',
+    defaultHeader: 'KODE NOTA',
+    predicates: [(h) => h.includes('KODE') || h.includes('NOTA')],
+    value: (e) => e.kodeNota || '-',
+  },
+  {
+    key: 'tipe',
+    defaultHeader: 'TIPE',
+    predicates: [(h) => h.includes('TIPE') || h.includes('KATEGORI') || h.includes('JENIS')],
+    value: (e) => (e.tipe === 'TAMBAH_SALDO' ? 'TAMBAH SALDO' : 'KELUAR'),
+  },
+  {
+    key: 'keterangan',
+    defaultHeader: 'KETERANGAN',
+    predicates: [(h) => /\b(KETERANGAN|URAIAN|KEPERLUAN|DESKRIPSI|BARANG|ITEM|KEBUTUHAN)\b/.test(h)],
+    value: (e) => e.keterangan,
+    isCoreDataColumn: true,
+  },
+  {
+    key: 'penerima',
+    defaultHeader: 'SUMBER',
+    predicates: [(h) => /\b(PENERIMA|SUMBER|TUJUAN|TOKO)\b/.test(h)],
+    value: (e) => e.penerima || '-',
+  },
+  {
+    key: 'nominal',
+    defaultHeader: 'NOMINAL',
+    predicates: [(h) => /\b(NOMINAL|JUMLAH|TOTAL)\b/.test(h)],
+    excludePredicates: [(h) => h.includes('SATUAN') || h.includes('SALDO')],
+    value: (e) => e.nominal,
+    isCoreDataColumn: true,
+  },
+  {
+    key: 'catatan',
+    defaultHeader: 'CATATAN',
+    predicates: [(h) => h.includes('CATATAN') || h.includes('KET TAMBAHAN')],
+    value: (e) => e.catatan || '',
+  },
+];
+
+const BEKASI_SPECS: Array<SheetColumnSpec<ExpenseEntry>> = [
+  {
+    key: 'no',
+    defaultHeader: 'NO',
+    predicates: [(h) => h === 'NO' || h === 'NOMOR'],
+    value: (_e, no) => no,
+    preserveExistingNumber: true,
+  },
+  {
+    key: 'tanggal',
+    defaultHeader: 'TANGGAL',
+    predicates: [(h) => h === 'TANGGAL' || h === 'TGL', (h) => /\b(TANGGAL|TGL)\b/.test(h)],
+    value: (e) => formatDateID(e.tanggal),
+    isCoreDataColumn: true,
+  },
+  {
+    key: 'kodeNota',
+    defaultHeader: 'KODE NOTA',
+    predicates: [(h) => h.includes('KODE') || h.includes('NOTA')],
+    value: (e) => e.kodeNota || '-',
+  },
+  {
+    key: 'kategori',
+    defaultHeader: 'KATEGORI',
+    predicates: [(h) => /\b(KATEGORI|TIPE|METODE|PEMBAYARAN)\b/.test(h)],
+    value: (e) => (String(e.kategori || '').toUpperCase().includes('TRAN') ? 'TRANSFER' : 'CASH'),
+  },
+  {
+    key: 'keterangan',
+    defaultHeader: 'KETERANGAN',
+    predicates: [(h) => /\b(KETERANGAN|URAIAN|KEPERLUAN|DESKRIPSI|BARANG|ITEM|KEBUTUHAN)\b/.test(h)],
+    value: (e) => e.keterangan,
+    isCoreDataColumn: true,
+  },
+  {
+    key: 'banyaknya',
+    defaultHeader: 'BANYAKNYA',
+    predicates: [(h) => /\b(BANYAKNYA|BANYAK|QTY|QUANTITY|JML)\b/.test(h)],
+    value: (e) => e.banyaknya ?? (e.penerima && e.penerima !== '-' ? e.penerima : '-'),
+  },
+  {
+    key: 'hargaSatuan',
+    defaultHeader: 'HARGA SATUAN',
+    predicates: [(h) => /\b(HARGA\s*SATUAN|HRG\s*SATUAN|HARGA\/SATUAN|HARGA\s*PCS|UNIT\s*PRICE)\b/.test(h)],
+    value: (e) => (e.hargaSatuan && e.hargaSatuan > 0 ? e.hargaSatuan : ''),
+  },
+  {
+    key: 'nominal',
+    defaultHeader: 'NOMINAL',
+    predicates: [(h) => /\b(NOMINAL|JUMLAH|TOTAL)\b/.test(h)],
+    excludePredicates: [(h) => h.includes('SATUAN')],
+    value: (e) => e.nominal,
+    isCoreDataColumn: true,
+  },
+  {
+    key: 'catatan',
+    defaultHeader: 'CATATAN',
+    predicates: [(h) => h.includes('CATATAN')],
+    value: (e) => e.catatan || '',
+  },
+];
+
 export async function pushLedgerToSpreadsheet(
   accessToken: string,
   spreadsheetId: string,
@@ -955,245 +2027,229 @@ export async function pushLedgerToSpreadsheet(
   state: LedgerState
 ): Promise<string[]> {
   const mapping = resolveSemurniSheetMapping(sheetTitles);
-  const dataToWrite: Array<{ range: string; values: Array<Array<string | number>> }> = [];
-  const rangesToClear: string[] = [];
-  const summary: string[] = [];
+  const tabs: Array<{ key: SyncTabKey; title: string }> = [];
+  if (mapping.rekapan) tabs.push({ key: 'rekapan', title: mapping.rekapan });
+  if (mapping.catatan) tabs.push({ key: 'catatan', title: mapping.catatan });
+  if (mapping.stockLM) tabs.push({ key: 'stockLM', title: mapping.stockLM });
+  if (mapping.stockSilver) tabs.push({ key: 'stockSilver', title: mapping.stockSilver });
+  if (mapping.cash) tabs.push({ key: 'cash', title: mapping.cash });
+  if (mapping.bekasi) tabs.push({ key: 'bekasi', title: mapping.bekasi });
 
-  const qTitle = (t: string) => `'${t.replace(/'/g, "''")}'`;
-
-  if (mapping.rekapan) {
-    const sortedPurchases = sortRowsByDateAsc(state.purchases, (p) => p.tanggal);
-    rangesToClear.push(`${qTitle(mapping.rekapan)}!A1:Q5000`);
-    dataToWrite.push({
-      range: `${qTitle(mapping.rekapan)}!A1`,
-      values: [
-        [
-          'NO',
-          'TANGGAL',
-          'KODE',
-          'KADAR',
-          'BERAT KOTOR',
-          'BERAT BERSIH',
-          'SELISIH BATU',
-          'KATEGORI',
-          'NOMINAL',
-          'NOMINAL PEMBAYAYAN CASH',
-          'NOMINAL PEMBAYAYARAN TRANSFER +ADMIN',
-          'NOMINAL JUAL +O:P',
-          'KODE MASAK',
-          'BANK',
-          'NAMA REKENING',
-          'NOMOR REKENING',
-          'REKENING PENGIRIM',
-        ],
-        ...sortedPurchases.map((p) => [
-          p.no,
-          formatDateID(p.tanggal),
-          p.kode,
-          p.kadar,
-          p.beratKotor,
-          p.beratBersih,
-          p.selisihBatu,
-          p.kategori,
-          p.nominal,
-          p.pembayaranCash,
-          p.pembayaranTransferAdmin,
-          p.nominalJualOP,
-          p.kodeMasak,
-          p.bank,
-          p.namaRekening,
-          p.nomorRekening,
-          p.rekeningPengirim,
-        ]),
-      ],
-    });
-    summary.push(`${mapping.rekapan}: ${sortedPurchases.length} baris`);
-  }
-
-  if (mapping.catatan) {
-    const sortedCatatan = sortRowsByDateAsc(state.catatanMasak, (c) => c.tanggal);
-    rangesToClear.push(`${qTitle(mapping.catatan)}!A1:N5000`);
-    dataToWrite.push({
-      range: `${qTitle(mapping.catatan)}!A1`,
-      values: [
-        [
-          'NO',
-          'TANGGAL',
-          'KODE MASAK',
-          'BERAT MASUK',
-          'HASIL 24K',
-          'SUSUT G',
-          'SUSUT %',
-          'MODAL EMAS',
-          'BIAYA MASAK',
-          'HARGA JUAL/G',
-          'TOTAL PENJUALAN',
-          'LABA BERSIH',
-          'PEMBELI',
-          'KETERANGAN',
-        ],
-        ...sortedCatatan.map((c) => [
-          c.no,
-          formatDateID(c.tanggal),
-          c.kodeMasak,
-          c.beratMasuk,
-          c.beratHasil24k,
-          c.susutGram,
-          Number(c.susutPersen.toFixed(2)),
-          c.modalEmas,
-          c.biayaMasak,
-          c.hargaJualPerGram,
-          c.totalPenjualan,
-          c.labaBersih,
-          c.pembeli,
-          c.keterangan,
-        ]),
-      ],
-    });
-    summary.push(`${mapping.catatan}: ${sortedCatatan.length} baris`);
-  }
-
-  const pushStock = (title: string | null, items: StockItem[]) => {
-    if (!title) return;
-    const sortedItems = sortRowsByDateAsc(items, (s) => s.tanggalBeli);
-    rangesToClear.push(`${qTitle(title)}!A1:R5000`);
-    dataToWrite.push({
-      range: `${qTitle(title)}!A1`,
-      values: [
-        [
-          'NO',
-          'TANGGAL BELI',
-          'KODE',
-          'BRAND',
-          'TAHUN/SERI',
-          'BERAT (G)',
-          'KADAR',
-          'HARGA BELI/G',
-          'NOMINAL BELI',
-          'SUPPLIER',
-          'STATUS',
-          'TANGGAL JUAL',
-          'HARGA JUAL/G',
-          'NOMINAL JUAL',
-          'PEMBELI',
-          'LABA',
-          'METODE BAYAR',
-          'NOMOR NOTA',
-        ],
-        ...sortedItems.map((s) => [
-          s.no,
-          formatDateID(s.tanggalBeli),
-          s.kode,
-          s.brand,
-          s.tahunSeri,
-          s.beratGram,
-          s.kadar,
-          s.hargaBeliPerGram,
-          s.nominalBeli,
-          s.supplier,
-          s.status,
-          s.tanggalJual ? formatDateID(s.tanggalJual) : '',
-          s.hargaJualPerGram ?? '',
-          s.nominalJual ?? '',
-          s.namaPembeli ?? '',
-          s.laba ?? '',
-          s.metodeBayarJual ?? '',
-          s.nomorNotaJual ?? '',
-        ]),
-      ],
-    });
-    summary.push(`${title}: ${sortedItems.length} baris`);
-  };
-
-  pushStock(mapping.stockLM, state.stockLM);
-  pushStock(mapping.stockSilver, state.stockSilver);
-
-  const pushExpense = (title: string | null, items: ExpenseEntry[], target: 'CASH' | 'BEKASI') => {
-    if (!title) return;
-    const sortedItems = sortRowsByDateAsc(items, (e) => e.tanggal);
-    if (target === 'CASH') {
-      rangesToClear.push(`${qTitle(title)}!A1:H5000`);
-      dataToWrite.push({
-        range: `${qTitle(title)}!A1`,
-        values: [
-          ['NO', 'TANGGAL', 'KODE NOTA', 'TIPE', 'KETERANGAN', 'SUMBER', 'NOMINAL', 'CATATAN'],
-          ...sortedItems.map((e) => [
-            e.no,
-            formatDateID(e.tanggal),
-            e.kodeNota,
-            e.tipe === 'TAMBAH_SALDO' ? 'TAMBAH SALDO' : 'KELUAR',
-            e.keterangan,
-            e.penerima,
-            e.nominal,
-            e.catatan,
-          ]),
-        ],
-      });
-    } else {
-      rangesToClear.push(`${qTitle(title)}!A1:I5000`);
-      dataToWrite.push({
-        range: `${qTitle(title)}!A1`,
-        values: [
-          [
-            'NO',
-            'TANGGAL',
-            'KODE NOTA',
-            'KATEGORI',
-            'KETERANGAN',
-            'BANYAKNYA',
-            'HARGA SATUAN',
-            'NOMINAL',
-            'CATATAN',
-          ],
-          ...sortedItems.map((e) => [
-            e.no,
-            formatDateID(e.tanggal),
-            e.kodeNota,
-            String(e.kategori || '').toUpperCase().includes('TRAN') ? 'TRANSFER' : 'CASH',
-            e.keterangan,
-            e.banyaknya ?? (e.penerima && e.penerima !== '-' ? e.penerima : '-'),
-            e.hargaSatuan && e.hargaSatuan > 0 ? e.hargaSatuan : '',
-            e.nominal,
-            e.catatan,
-          ]),
-        ],
-      });
-    }
-    summary.push(`${title}: ${sortedItems.length} baris`);
-  };
-
-  pushExpense(mapping.cash, state.pengeluaranCash, 'CASH');
-  pushExpense(mapping.bekasi, state.pengeluaranBekasi, 'BEKASI');
-
-  if (dataToWrite.length === 0) {
+  if (tabs.length === 0) {
     throw new Error('Tidak ditemukan tab spreadsheet yang cocok untuk disinkronkan.');
   }
 
-  // Clear old rows first so deleted records don't linger
-  await apiFetch(
-    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
-      spreadsheetId
-    )}/values:batchClear`,
-    accessToken,
-    {
-      method: 'POST',
-      body: JSON.stringify({ ranges: rangesToClear }),
+  // Fetch sheetId map + existing FORMULA and FORMATTED_VALUE grids so we NEVER alter formulas/numbers/formats
+  const metaParams = new URLSearchParams({
+    fields: 'sheets.properties(sheetId,title)',
+  });
+  const formulaParams = new URLSearchParams({ valueRenderOption: 'FORMULA' });
+  const formattedParams = new URLSearchParams({ valueRenderOption: 'FORMATTED_VALUE' });
+  for (const t of tabs) {
+    const safeRange = `'${t.title.replace(/'/g, "''")}'!A1:Z5000`;
+    formulaParams.append('ranges', safeRange);
+    formattedParams.append('ranges', safeRange);
+  }
+
+  const [metaRes, formulaRes, formattedRes] = await Promise.all([
+    apiFetch<{ sheets?: Array<{ properties?: { sheetId?: number; title?: string } }> }>(
+      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+        spreadsheetId
+      )}?${metaParams.toString()}`,
+      accessToken
+    ),
+    apiFetch<{ valueRanges?: Array<{ values?: string[][] }> }>(
+      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+        spreadsheetId
+      )}/values:batchGet?${formulaParams.toString()}`,
+      accessToken
+    ),
+    apiFetch<{ valueRanges?: Array<{ values?: string[][] }> }>(
+      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+        spreadsheetId
+      )}/values:batchGet?${formattedParams.toString()}`,
+      accessToken
+    ),
+  ]);
+
+  const sheetIdByTitle = new Map<string, number>();
+  for (const s of metaRes.sheets || []) {
+    if (s.properties?.title && typeof s.properties.sheetId === 'number') {
+      sheetIdByTitle.set(s.properties.title, s.properties.sheetId);
     }
+  }
+
+  const plans: NonDestructiveTabPlan[] = [];
+  const summary: string[] = [];
+
+  tabs.forEach((tab, idx) => {
+    const formulaRows = formulaRes.valueRanges?.[idx]?.values || [];
+    const formattedRows = formattedRes.valueRanges?.[idx]?.values || [];
+    const cell = (row: string[], colMap: Record<string, number>, key: string) => {
+      const cIdx = colMap[key];
+      return typeof cIdx === 'number' && cIdx >= 0 ? String(row[cIdx] ?? '').trim() : '';
+    };
+
+    let plan: NonDestructiveTabPlan;
+    if (tab.key === 'rekapan') {
+      plan = planNonDestructiveTabPush({
+        sheetTitle: tab.title,
+        formulaRows,
+        formattedRows,
+        specs: REKAPAN_SPECS,
+        appRows: sortRowsByDateAsc(state.purchases, (p) => p.tanggal),
+        minHeaderScore: 3,
+        appKeyFn: (p) =>
+          [
+            normKeyDate(p.tanggal),
+            normKeyPart(p.kode),
+            normKeyNum(p.beratBersih),
+            normKeyNum(p.nominal),
+          ].join('|'),
+        sheetKeyFn: (r, cm) => {
+          const tgl = normKeyDate(cell(r, cm, 'tanggal'));
+          const kode = normKeyPart(cell(r, cm, 'kode'));
+          const berat = normKeyNum(cell(r, cm, 'beratBersih'));
+          const nom = normKeyNum(cell(r, cm, 'nominal'));
+          return tgl || kode ? [tgl, kode, berat, nom].join('|') : '';
+        },
+        isRowFooterFn: (r, cm) =>
+          isFooterSummary(cell(r, cm, 'no')) ||
+          isFooterSummary(cell(r, cm, 'tanggal')) ||
+          isFooterSummary(cell(r, cm, 'kode')) ||
+          isFooterSummary(cell(r, cm, 'kategori')),
+      });
+    } else if (tab.key === 'catatan') {
+      plan = planNonDestructiveTabPush({
+        sheetTitle: tab.title,
+        formulaRows,
+        formattedRows,
+        specs: CATATAN_SPECS,
+        appRows: sortRowsByDateAsc(state.catatanMasak, (c) => c.tanggal),
+        minHeaderScore: 3,
+        appKeyFn: (c) =>
+          [
+            normKeyDate(c.tanggal),
+            normKeyPart(c.kodeMasak),
+            normKeyNum(c.beratMasuk),
+            normKeyNum(c.beratHasil24k),
+          ].join('|'),
+        sheetKeyFn: (r, cm) => {
+          const tgl = normKeyDate(cell(r, cm, 'tanggal'));
+          const kode = normKeyPart(cell(r, cm, 'kodeMasak'));
+          return tgl || kode
+            ? [tgl, kode, normKeyNum(cell(r, cm, 'beratMasuk')), normKeyNum(cell(r, cm, 'beratHasil24k'))].join('|')
+            : '';
+        },
+      });
+    } else if (tab.key === 'stockLM' || tab.key === 'stockSilver') {
+      const items = tab.key === 'stockLM' ? state.stockLM : state.stockSilver;
+      plan = planNonDestructiveTabPush({
+        sheetTitle: tab.title,
+        formulaRows,
+        formattedRows,
+        specs: STOCK_SPECS,
+        appRows: sortRowsByDateAsc(items, (s) => s.tanggalBeli),
+        minHeaderScore: 3,
+        appKeyFn: (s) =>
+          [
+            normKeyDate(s.tanggalBeli),
+            normKeyPart(s.kode),
+            normKeyNum(s.beratGram),
+            normKeyNum(s.nominalBeli),
+          ].join('|'),
+        sheetKeyFn: (r, cm) => {
+          const tgl = normKeyDate(cell(r, cm, 'tanggalBeli'));
+          const kode = normKeyPart(cell(r, cm, 'kode'));
+          return tgl || kode
+            ? [tgl, kode, normKeyNum(cell(r, cm, 'beratGram')), normKeyNum(cell(r, cm, 'nominalBeli'))].join('|')
+            : '';
+        },
+      });
+    } else if (tab.key === 'cash') {
+      plan = planNonDestructiveTabPush({
+        sheetTitle: tab.title,
+        formulaRows,
+        formattedRows,
+        specs: CASH_SPECS,
+        appRows: sortRowsByDateAsc(state.pengeluaranCash, (e) => e.tanggal),
+        minHeaderScore: 2,
+        appKeyFn: (e) =>
+          [normKeyDate(e.tanggal), normKeyPart(e.keterangan), normKeyNum(e.nominal)].join('|'),
+        sheetKeyFn: (r, cm) => {
+          const tgl = normKeyDate(cell(r, cm, 'tanggal'));
+          const ket = normKeyPart(cell(r, cm, 'keterangan'));
+          return tgl || ket ? [tgl, ket, normKeyNum(cell(r, cm, 'nominal'))].join('|') : '';
+        },
+      });
+    } else {
+      plan = planNonDestructiveTabPush({
+        sheetTitle: tab.title,
+        formulaRows,
+        formattedRows,
+        specs: BEKASI_SPECS,
+        appRows: sortRowsByDateAsc(state.pengeluaranBekasi, (e) => e.tanggal),
+        minHeaderScore: 2,
+        appKeyFn: (e) =>
+          [normKeyDate(e.tanggal), normKeyPart(e.keterangan), normKeyNum(e.nominal)].join('|'),
+        sheetKeyFn: (r, cm) => {
+          const tgl = normKeyDate(cell(r, cm, 'tanggal'));
+          const ket = normKeyPart(cell(r, cm, 'keterangan'));
+          return tgl || ket ? [tgl, ket, normKeyNum(cell(r, cm, 'nominal'))].join('|') : '';
+        },
+      });
+    }
+
+    plans.push(plan);
+    if (plan.newRowCount === 0) {
+      summary.push(`${tab.title}: tidak ada baris baru (${plan.existingRowCount} sudah ada)`);
+    } else {
+      const fNote =
+        plan.preservedFormulaCount > 0 ? `, ${plan.preservedFormulaCount} rumus dijaga` : '';
+      summary.push(`${tab.title}: +${plan.newRowCount} baris baru${fNote}`);
+    }
+  });
+
+  // Insert blank rows before summary footer AND inherit exact format, validation & formulas from the row above
+  const structureRequests = plans.flatMap((p) => {
+    const sheetId = sheetIdByTitle.get(p.sheetTitle);
+    if (sheetId === undefined) return [];
+    return buildInheritFromAboveRequests(sheetId, p);
+  });
+
+  if (structureRequests.length > 0) {
+    await apiFetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+        spreadsheetId
+      )}:batchUpdate`,
+      accessToken,
+      {
+        method: 'POST',
+        body: JSON.stringify({ requests: structureRequests }),
+      }
+    );
+  }
+
+  // Write ONLY newly added rows (skipping every existing number, format, header, and =FORMULA cell)
+  const dataToWrite = plans.flatMap((p) =>
+    groupWritesIntoRanges(p.sheetTitle, p.writes, p.defaultHeaderWrite)
   );
 
-  await apiFetch(
-    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
-      spreadsheetId
-    )}/values:batchUpdate`,
-    accessToken,
-    {
-      method: 'POST',
-      body: JSON.stringify({
-        valueInputOption: 'USER_ENTERED',
-        data: dataToWrite,
-      }),
-    }
-  );
+  if (dataToWrite.length > 0) {
+    await apiFetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+        spreadsheetId
+      )}/values:batchUpdate`,
+      accessToken,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          valueInputOption: 'USER_ENTERED',
+          data: dataToWrite,
+        }),
+      }
+    );
+  }
 
   return summary;
 }

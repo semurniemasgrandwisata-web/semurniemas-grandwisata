@@ -12,6 +12,7 @@ import {
   StockKind,
 } from '../types/ledger';
 import {
+  applyAdminToPurchase,
   computeStockSalePreview,
   extractBankAccountDirectory,
   getPurchaseAdminFee,
@@ -46,7 +47,7 @@ interface TransactionModalsProps {
     next: { namaRekening: string; nomorRekening: string; bank: string }
   ) => void;
   onSaveCatatan: (item: CatatanMasak, isEdit: boolean) => void;
-  onSaveStockBuy: (item: StockItem, isEdit: boolean) => void;
+  onSaveStockBuy: (item: StockItem, isEdit: boolean, updatedPurchase?: GoldPurchase) => void;
   onSellStock: (
     kind: StockKind,
     id: string,
@@ -86,7 +87,7 @@ function ModalFrame({
 
   return (
     <div
-      className="fixed inset-0 z-[70] flex items-center justify-center bg-[#16120B]/60 p-4 backdrop-blur-[2px]"
+      className="fixed inset-0 z-[70] flex items-center justify-center bg-[#16120B]/70 p-4"
       role="dialog"
       aria-modal="true"
       aria-label={title}
@@ -365,18 +366,18 @@ function RekapanFormModal({
           </p>
         )}
 
-        {/* Shared Nota & Rekening Header */}
+        {/* 1. Nota Header (Kolom 2–3 di spreadsheet) */}
         <div className="rounded-xl border border-[#E6DFD0] bg-[#FAF7F0] p-4 space-y-3">
           <div className="flex items-center justify-between">
             <p className="text-[12px] font-bold text-[#1A1610]">
-              Informasi Nota &amp; Rekening (dipakai untuk semua item di bawah)
+              1. Tanggal &amp; Kode Nota <span className="font-normal text-[#7D7058]">(mengikuti alur kolom spreadsheet)</span>
             </p>
             <span className="text-[11px] font-semibold text-[#7F590C]">
-              {accounts.length} rekening tersimpan
+              NO otomatis berurutan
             </span>
           </div>
 
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
               <label htmlFor="rp-tgl" className={labelCls}>Tanggal</label>
               <DateInputID id="rp-tgl" value={tanggal} onChange={setTanggal} className={inputCls} required />
@@ -385,100 +386,14 @@ function RekapanFormModal({
               <label htmlFor="rp-kode" className={labelCls}>Kode Nota</label>
               <input id="rp-kode" type="text" placeholder="XXI-12-2026" value={kode} onChange={(e) => setKode(e.target.value)} className={`${inputCls} font-num`} required />
             </div>
-            <div>
-              <label htmlFor="rp-masak" className={labelCls}>Kode Masak</label>
-              <input id="rp-masak" type="text" value={kodeMasak} onChange={(e) => setKodeMasak(e.target.value)} className={`${inputCls} font-num`} />
-            </div>
-            <div>
-              <label htmlFor="rp-bank" className={labelCls}>Bank</label>
-              <input id="rp-bank" type="text" placeholder="BCA / BRI / -" value={bank} onChange={(e) => setBank(e.target.value)} className={inputCls} />
-            </div>
           </div>
-
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            <div className="relative">
-              <label htmlFor="rp-namarek" className={labelCls}>
-                Nama Rekening <span className="font-normal text-[#8A7C64]">(klik pilih)</span>
-              </label>
-              <input
-                id="rp-namarek"
-                type="text"
-                autoComplete="off"
-                placeholder="Klik atau ketik nama rekening..."
-                value={namaRekening}
-                onFocus={() => setShowAccountList(true)}
-                onBlur={() => window.setTimeout(() => setShowAccountList(false), 160)}
-                onChange={(e) => {
-                  setNamaRekening(e.target.value);
-                  setShowAccountList(true);
-                }}
-                className={inputCls}
-              />
-              {showAccountList && filteredAccounts.length > 0 && (
-                <div className="table-scroll absolute left-0 right-0 top-[62px] z-20 max-h-48 overflow-y-auto rounded-lg border border-[#DED6C5] bg-white shadow-lg">
-                  {filteredAccounts.map((acc) => (
-                    <button
-                      key={`${acc.namaRekening}-${acc.nomorRekening}-${acc.bank}`}
-                      type="button"
-                      onMouseDown={(e) => {
-                        e.preventDefault();
-                        applyAccount(acc);
-                      }}
-                      onClick={() => applyAccount(acc)}
-                      className="flex w-full items-center justify-between gap-2 border-b border-[#F2ECE0] px-3 py-2 text-left text-[12px] last:border-b-0 hover:bg-[#FCF6E6]"
-                    >
-                      <div className="min-w-0">
-                        <p className="truncate font-bold text-[#1A1610]">
-                          {acc.namaRekening || '(Tanpa Nama)'}
-                        </p>
-                        <p className="font-num truncate text-[11px] text-[#6B5F49]">
-                          {acc.bank || '-'} · {acc.nomorRekening || '-'}
-                        </p>
-                      </div>
-                      <span className="shrink-0 text-[10.5px] font-semibold text-[#7F590C]">
-                        {acc.count}x
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-            <div>
-              <label htmlFor="rp-norek" className={labelCls}>Nomor Rekening</label>
-              <input
-                id="rp-norek"
-                type="text"
-                placeholder="Otomatis dari nama"
-                value={nomorRekening}
-                onChange={(e) => handleNomorChange(e.target.value)}
-                className={`${inputCls} font-num`}
-              />
-            </div>
-            <div>
-              <label htmlFor="rp-pengirim" className={labelCls}>Rekening Pengirim (Opsional)</label>
-              <input id="rp-pengirim" type="text" value={rekeningPengirim} onChange={(e) => setRekeningPengirim(e.target.value)} className={inputCls} />
-            </div>
-          </div>
-
-          {isEdit && matchingOtherCount > 0 && (
-            <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-[#E9D49D] bg-[#FCF8EE] px-3 py-2 text-[12px] font-medium text-[#5C440C]">
-              <input
-                type="checkbox"
-                checked={syncOthers}
-                onChange={(e) => setSyncOthers(e.target.checked)}
-                className="h-4 w-4 accent-[#B88719]"
-              />
-              Sinkronkan perubahan Nama Rekening, No. Rekening &amp; Bank ke{' '}
-              <strong>{matchingOtherCount} transaksi lain</strong> yang sama
-            </label>
-          )}
         </div>
 
-        {/* Multi-Item List */}
+        {/* 2. Multi-Item List (Kolom 4–12 di spreadsheet) */}
         <div className="space-y-3">
           <div className="flex items-center justify-between">
             <p className="text-[12.5px] font-bold text-[#1A1610]">
-              Daftar Item Emas ({items.length} item)
+              2. Item Emas &amp; Nominal ({items.length} item)
             </p>
             {!isEdit && (
               <button
@@ -519,21 +434,8 @@ function RekapanFormModal({
                   )}
                 </div>
 
+                {/* Kolom 4–8: Kadar, Berat Kotor, Berat Bersih, Selisih Batu, Kategori */}
                 <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
-                  <div>
-                    <label htmlFor={`rp-kat-${idx}`} className={labelCls}>Kategori</label>
-                    <select
-                      id={`rp-kat-${idx}`}
-                      value={it.kategori}
-                      onChange={(e) => updateItem(it.key, { kategori: e.target.value })}
-                      className={inputCls}
-                    >
-                      <option value="PERHIASAN">PERHIASAN</option>
-                      <option value="LOGAM MULIA">LOGAM MULIA</option>
-                      <option value="TEMBAKAN">TEMBAKAN</option>
-                      <option value="LAINNYA">LAINNYA</option>
-                    </select>
-                  </div>
                   <div>
                     <label htmlFor={`rp-kadar-${idx}`} className={labelCls}>Kadar</label>
                     <input
@@ -576,11 +478,26 @@ function RekapanFormModal({
                       {formatGram(selisihBatu)}
                     </div>
                   </div>
+                  <div>
+                    <label htmlFor={`rp-kat-${idx}`} className={labelCls}>Kategori</label>
+                    <select
+                      id={`rp-kat-${idx}`}
+                      value={it.kategori}
+                      onChange={(e) => updateItem(it.key, { kategori: e.target.value })}
+                      className={inputCls}
+                    >
+                      <option value="PERHIASAN">PERHIASAN</option>
+                      <option value="LOGAM MULIA">LOGAM MULIA</option>
+                      <option value="TEMBAKAN">TEMBAKAN</option>
+                      <option value="LAINNYA">LAINNYA</option>
+                    </select>
+                  </div>
                 </div>
 
-                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                {/* Kolom 9–12: Nominal, Nominal Pembayaran Cash, Transfer +Admin, Jual +O:P */}
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
                   <div>
-                    <label htmlFor={`rp-nominal-${idx}`} className={labelCls}>Nominal Beli (Rp)</label>
+                    <label htmlFor={`rp-nominal-${idx}`} className={labelCls}>Nominal (Rp)</label>
                     <input
                       id={`rp-nominal-${idx}`}
                       type="number"
@@ -592,7 +509,7 @@ function RekapanFormModal({
                     />
                   </div>
                   <div>
-                    <label htmlFor={`rp-cash-${idx}`} className={labelCls}>Bayar Cash (Rp)</label>
+                    <label htmlFor={`rp-cash-${idx}`} className={labelCls}>Nominal Pembayaran Cash</label>
                     <input
                       id={`rp-cash-${idx}`}
                       type="number"
@@ -603,7 +520,7 @@ function RekapanFormModal({
                     />
                   </div>
                   <div>
-                    <label htmlFor={`rp-tf-${idx}`} className={labelCls}>Transfer + Admin (Rp)</label>
+                    <label htmlFor={`rp-tf-${idx}`} className={labelCls}>Nominal Pembayaran Transfer +Admin</label>
                     <input
                       id={`rp-tf-${idx}`}
                       type="number"
@@ -630,6 +547,104 @@ function RekapanFormModal({
             );
           })}
           </div>
+        </div>
+
+        {/* 3. Kode Masak & Rekening (Kolom 13–17 di spreadsheet) */}
+        <div className="rounded-xl border border-[#E6DFD0] bg-[#FAF7F0] p-4 space-y-3">
+          <div className="flex items-center justify-between">
+            <p className="text-[12px] font-bold text-[#1A1610]">
+              3. Kode Masak &amp; Rekening (dipakai untuk semua item di atas)
+            </p>
+            <span className="text-[11px] font-semibold text-[#7F590C]">
+              {accounts.length} rekening tersimpan
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
+            <div>
+              <label htmlFor="rp-masak" className={labelCls}>Kode Masak</label>
+              <input id="rp-masak" type="text" value={kodeMasak} onChange={(e) => setKodeMasak(e.target.value)} className={`${inputCls} font-num`} />
+            </div>
+            <div>
+              <label htmlFor="rp-bank" className={labelCls}>Bank</label>
+              <input id="rp-bank" type="text" placeholder="BCA / BRI / -" value={bank} onChange={(e) => setBank(e.target.value)} className={inputCls} />
+            </div>
+            <div className="relative">
+              <label htmlFor="rp-namarek" className={labelCls}>
+                Nama Rekening <span className="font-normal text-[#8A7C64]">(pilih)</span>
+              </label>
+              <input
+                id="rp-namarek"
+                type="text"
+                autoComplete="off"
+                placeholder="Nama rekening..."
+                value={namaRekening}
+                onFocus={() => setShowAccountList(true)}
+                onBlur={() => window.setTimeout(() => setShowAccountList(false), 160)}
+                onChange={(e) => {
+                  setNamaRekening(e.target.value);
+                  setShowAccountList(true);
+                }}
+                className={inputCls}
+              />
+              {showAccountList && filteredAccounts.length > 0 && (
+                <div className="table-scroll absolute bottom-[62px] left-0 right-0 z-20 max-h-48 overflow-y-auto rounded-lg border border-[#DED6C5] bg-white shadow-lg">
+                  {filteredAccounts.map((acc) => (
+                    <button
+                      key={`${acc.namaRekening}-${acc.nomorRekening}-${acc.bank}`}
+                      type="button"
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        applyAccount(acc);
+                      }}
+                      onClick={() => applyAccount(acc)}
+                      className="flex w-full items-center justify-between gap-2 border-b border-[#F2ECE0] px-3 py-2 text-left text-[12px] last:border-b-0 hover:bg-[#FCF6E6]"
+                    >
+                      <div className="min-w-0">
+                        <p className="truncate font-bold text-[#1A1610]">
+                          {acc.namaRekening || '(Tanpa Nama)'}
+                        </p>
+                        <p className="font-num truncate text-[11px] text-[#6B5F49]">
+                          {acc.bank || '-'} · {acc.nomorRekening || '-'}
+                        </p>
+                      </div>
+                      <span className="shrink-0 text-[10.5px] font-semibold text-[#7F590C]">
+                        {acc.count}x
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+            <div>
+              <label htmlFor="rp-norek" className={labelCls}>Nomor Rekening</label>
+              <input
+                id="rp-norek"
+                type="text"
+                placeholder="Otomatis"
+                value={nomorRekening}
+                onChange={(e) => handleNomorChange(e.target.value)}
+                className={`${inputCls} font-num`}
+              />
+            </div>
+            <div>
+              <label htmlFor="rp-pengirim" className={labelCls}>Rekening Pengirim</label>
+              <input id="rp-pengirim" type="text" placeholder="-" value={rekeningPengirim} onChange={(e) => setRekeningPengirim(e.target.value)} className={inputCls} />
+            </div>
+          </div>
+
+          {isEdit && matchingOtherCount > 0 && (
+            <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-[#E9D49D] bg-[#FCF8EE] px-3 py-2 text-[12px] font-medium text-[#5C440C]">
+              <input
+                type="checkbox"
+                checked={syncOthers}
+                onChange={(e) => setSyncOthers(e.target.checked)}
+                className="h-4 w-4 accent-[#B88719]"
+              />
+              Sinkronkan perubahan Nama Rekening, No. Rekening &amp; Bank ke{' '}
+              <strong>{matchingOtherCount} transaksi lain</strong> yang sama
+            </label>
+          )}
         </div>
 
         {/* Summary footer */}
@@ -826,7 +841,7 @@ function CatatanMasakModal({
       <form onSubmit={handleSubmit} className="space-y-4">
         <div className="grid grid-cols-2 gap-3">
           <div>
-            <label htmlFor="cm-tgl" className={labelCls}>Tanggal Masak</label>
+            <label htmlFor="cm-tgl" className={labelCls}>Tanggal</label>
             <DateInputID id="cm-tgl" value={tanggal} onChange={setTanggal} className={inputCls} required />
           </div>
           <div>
@@ -836,31 +851,31 @@ function CatatanMasakModal({
         </div>
         <div className="grid grid-cols-2 gap-3">
           <div>
-            <label htmlFor="cm-masuk" className={labelCls}>Berat Masuk (g)</label>
+            <label htmlFor="cm-masuk" className={labelCls}>Berat Masuk</label>
             <input id="cm-masuk" type="number" step="0.001" min="0" value={beratMasuk} onChange={(e) => setBeratMasuk(e.target.value)} className={`${inputCls} font-num`} required />
           </div>
           <div>
-            <label htmlFor="cm-hasil" className={labelCls}>Berat Hasil 24K (g)</label>
+            <label htmlFor="cm-hasil" className={labelCls}>Hasil 24K</label>
             <input id="cm-hasil" type="number" step="0.001" min="0" value={beratHasil24k} onChange={(e) => setBeratHasil24k(e.target.value)} className={`${inputCls} font-num`} required />
           </div>
         </div>
         <div className="grid grid-cols-3 gap-3">
           <div>
-            <label htmlFor="cm-modal" className={labelCls}>Modal Emas (Rp)</label>
+            <label htmlFor="cm-modal" className={labelCls}>Modal Emas</label>
             <input id="cm-modal" type="number" min="0" value={modalEmas} onChange={(e) => setModalEmas(e.target.value)} className={`${inputCls} font-num`} />
           </div>
           <div>
-            <label htmlFor="cm-biaya" className={labelCls}>Biaya Masak (Rp)</label>
+            <label htmlFor="cm-biaya" className={labelCls}>Biaya Masak</label>
             <input id="cm-biaya" type="number" min="0" value={biayaMasak} onChange={(e) => setBiayaMasak(e.target.value)} className={`${inputCls} font-num`} />
           </div>
           <div>
-            <label htmlFor="cm-harga" className={labelCls}>Harga Jual / g</label>
+            <label htmlFor="cm-harga" className={labelCls}>Harga Jual/G</label>
             <input id="cm-harga" type="number" min="0" value={hargaJualPerGram} onChange={(e) => setHargaJualPerGram(e.target.value)} className={`${inputCls} font-num`} />
           </div>
         </div>
         <div className="grid grid-cols-2 gap-3">
           <div>
-            <label htmlFor="cm-pembeli" className={labelCls}>Nama Pembeli / Leburan</label>
+            <label htmlFor="cm-pembeli" className={labelCls}>Pembeli</label>
             <input id="cm-pembeli" type="text" value={pembeli} onChange={(e) => setPembeli(e.target.value)} className={inputCls} />
           </div>
           <div>
@@ -916,26 +931,27 @@ function StockBuyModal({
   existing?: StockItem;
   linkedPurchase?: GoldPurchase;
   nextNo: number;
-  onSave: (item: StockItem, isEdit: boolean) => void;
+  onSave: (item: StockItem, isEdit: boolean, updatedPurchase?: GoldPurchase) => void;
   onClose: () => void;
 }) {
   const isLM = kind === 'LM';
-  const isLinkedLM = isLM && Boolean(existing?.sourcePurchaseId && linkedPurchase);
-  const linkedAdmin = linkedPurchase ? getPurchaseAdminFee(linkedPurchase) : 0;
+  const hasLinkedPurchase = Boolean(linkedPurchase);
+  const initialAdmin = linkedPurchase ? getPurchaseAdminFee(linkedPurchase) : 0;
 
   const [tanggalBeli, setTanggalBeli] = useState(
-    linkedPurchase?.tanggal || existing?.tanggalBeli || getTodayISO()
+    existing?.tanggalBeli || linkedPurchase?.tanggal || getTodayISO()
   );
-  const [kode, setKode] = useState(linkedPurchase?.kode || existing?.kode || '');
+  const [kode, setKode] = useState(existing?.kode || linkedPurchase?.kode || '');
   const [brand, setBrand] = useState(existing?.brand || (isLM ? 'Antam LM' : 'Silver King'));
   const [tahunSeri, setTahunSeri] = useState(existing?.tahunSeri || '2026');
   const [beratGram, setBeratGram] = useState(
-    String(linkedPurchase?.beratBersih ?? existing?.beratGram ?? (isLM ? '5' : '100'))
+    String(existing?.beratGram ?? linkedPurchase?.beratBersih ?? (isLM ? '5' : '100'))
   );
   const [kadar, setKadar] = useState(existing?.kadar || (isLM ? '99,99%' : '99,9%'));
   const [nominalBeli, setNominalBeli] = useState(
-    String(linkedPurchase?.nominal ?? existing?.nominalBeli ?? '')
+    String(existing?.nominalBeli ?? linkedPurchase?.nominal ?? '')
   );
+  const [adminFee, setAdminFee] = useState(String(initialAdmin));
   const [hargaBeliPerGram, setHargaBeliPerGram] = useState(
     existing?.hargaBeliPerGram && existing.hargaBeliPerGram > 0
       ? String(existing.hargaBeliPerGram)
@@ -956,8 +972,9 @@ function StockBuyModal({
   const [metodeBayarJual, setMetodeBayarJual] = useState(existing?.metodeBayarJual || '');
   const [nomorNotaJual, setNomorNotaJual] = useState(existing?.nomorNotaJual || '');
 
-  const beratNum = isLinkedLM ? linkedPurchase!.beratBersih : Number(beratGram) || 0;
-  const nominalNum = isLinkedLM ? linkedPurchase!.nominal : Number(nominalBeli) || 0;
+  const beratNum = Number(beratGram) || 0;
+  const nominalNum = Number(nominalBeli) || 0;
+  const adminNum = Math.max(0, Math.round(Number(adminFee) || 0));
   const autoHargaBeliPerGram = beratNum > 0 ? Math.round(nominalNum / beratNum) : 0;
   const hargaBeliNum = Number(hargaBeliPerGram) || 0;
   const finalHargaBeliPerGram = hargaBeliNum > 0 ? Math.round(hargaBeliNum) : autoHargaBeliPerGram;
@@ -974,38 +991,52 @@ function StockBuyModal({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const finalTanggal = isLinkedLM ? linkedPurchase!.tanggal : tanggalBeli;
-    const finalKode = isLinkedLM ? linkedPurchase!.kode : kode.trim();
+    const finalKode = kode.trim();
     if (!finalKode || beratNum <= 0 || nominalNum <= 0) return;
 
     const isSold = Boolean(existing) && status === 'TERJUAL';
+    const nextItem: StockItem = {
+      id: existing?.id || `${kind.toLowerCase()}-${Date.now()}`,
+      no: existing?.no || nextNo,
+      kind,
+      tanggalBeli,
+      kode: finalKode,
+      brand: brand.trim() || (isLM ? 'Antam LM' : 'Silver King'),
+      tahunSeri: tahunSeri.trim(),
+      beratGram: beratNum,
+      kadar: kadar.trim(),
+      hargaBeliPerGram: finalHargaBeliPerGram,
+      nominalBeli: nominalNum,
+      supplier: supplier.trim() || '-',
+      status: isSold ? 'TERJUAL' : 'TERSEDIA',
+      tanggalJual: isSold ? tanggalJual || undefined : undefined,
+      hargaJualPerGram: isSold && hargaJualNum > 0 ? Math.round(hargaJualNum) : undefined,
+      nominalJual: isSold && nominalJualComputed > 0 ? nominalJualComputed : undefined,
+      namaPembeli: isSold ? namaPembeli.trim() || undefined : undefined,
+      metodeBayarJual: isSold ? metodeBayarJual.trim() || undefined : undefined,
+      nomorNotaJual: nomorNotaJual.trim() || undefined,
+      laba: isSold ? labaPreview : undefined,
+      sourcePurchaseId: existing?.sourcePurchaseId || linkedPurchase?.id,
+    };
 
-    onSave(
-      {
-        id: existing?.id || `${kind.toLowerCase()}-${Date.now()}`,
-        no: existing?.no || nextNo,
-        kind,
-        tanggalBeli: finalTanggal,
-        kode: finalKode,
-        brand: brand.trim() || (isLM ? 'Antam LM' : 'Silver King'),
-        tahunSeri: tahunSeri.trim(),
-        beratGram: beratNum,
-        kadar: kadar.trim(),
-        hargaBeliPerGram: finalHargaBeliPerGram,
-        nominalBeli: nominalNum,
-        supplier: supplier.trim() || '-',
-        status: isSold ? 'TERJUAL' : 'TERSEDIA',
-        tanggalJual: isSold ? tanggalJual || undefined : undefined,
-        hargaJualPerGram: isSold && hargaJualNum > 0 ? Math.round(hargaJualNum) : undefined,
-        nominalJual: isSold && nominalJualComputed > 0 ? nominalJualComputed : undefined,
-        namaPembeli: isSold ? namaPembeli.trim() || undefined : undefined,
-        metodeBayarJual: isSold ? metodeBayarJual.trim() || undefined : undefined,
-        nomorNotaJual: nomorNotaJual.trim() || undefined,
-        laba: isSold ? labaPreview : undefined,
-        sourcePurchaseId: existing?.sourcePurchaseId,
-      },
-      Boolean(existing)
-    );
+    let updatedPurchase: GoldPurchase | undefined;
+    if (linkedPurchase) {
+      const nextKotor = Math.max(beratNum, linkedPurchase.beratKotor);
+      updatedPurchase = applyAdminToPurchase(
+        {
+          ...linkedPurchase,
+          tanggal: tanggalBeli,
+          kode: finalKode,
+          beratBersih: beratNum,
+          beratKotor: nextKotor,
+          selisihBatu: Math.max(0, Number((nextKotor - beratNum).toFixed(4))),
+          nominal: nominalNum,
+        },
+        adminNum
+      );
+    }
+
+    onSave(nextItem, Boolean(existing), updatedPurchase);
     onClose();
   };
 
@@ -1017,95 +1048,67 @@ function StockBuyModal({
           : `+Beli ${isLM ? 'Stock LM' : 'Stock Silver King'}`
       }
       subtitle={
-        isLinkedLM
-          ? 'Tanggal, Kode, Berat, Modal, Admin, dan Modal+Admin otomatis dari 1. Rekapan Pembelian. Brand, Beli/g, Jual/g, Total Jual, dan Pembeli bebas diedit.'
+        hasLinkedPurchase
+          ? 'Semua kolom dari Tanggal sampai Pembeli bebas diedit. Perubahan Tanggal, Kode Emas, Berat, Modal, dan Admin otomatis ikut memperbarui 1. Rekapan Pembelian.'
           : existing
-            ? `Perbaiki Brand, Beli/g, Jual/g, Total Jual, Pembeli, dan status ${isLM ? 'Logam Mulia' : 'Silver King'}.`
+            ? `Edit seluruh kolom dari Tanggal sampai Pembeli untuk ${isLM ? 'Logam Mulia' : 'Silver King'}.`
             : `Catat pembelian ${isLM ? 'Logam Mulia' : 'Silver King'} baru ke dalam inventaris tersedia.`
       }
       onClose={onClose}
     >
       <form onSubmit={handleSubmit} className="space-y-4">
-        {isLinkedLM && linkedPurchase && (
-          <div className="rounded-xl border border-[#E6D6AE] bg-[#FDF9EE] p-3.5">
-            <p className="mb-2 text-[11px] font-bold uppercase tracking-wide text-[#7F590C]">
-              Otomatis dari 1. Rekapan Pembelian Emas (Terkunci)
-            </p>
-            <div className="grid grid-cols-2 gap-2.5 text-[12px] sm:grid-cols-3">
-              <div>
-                <span className="block text-[10.5px] font-semibold text-[#7D7058]">Tanggal</span>
-                <span className="font-num font-bold text-[#1A1610]">
-                  {formatDateID(linkedPurchase.tanggal)}
-                </span>
-              </div>
-              <div>
-                <span className="block text-[10.5px] font-semibold text-[#7D7058]">Kode Emas</span>
-                <span className="font-num font-bold text-[#1A1610]">{linkedPurchase.kode}</span>
-              </div>
-              <div>
-                <span className="block text-[10.5px] font-semibold text-[#7D7058]">Berat</span>
-                <span className="font-num font-bold text-[#1A1610]">
-                  {formatGram(linkedPurchase.beratBersih, 3)}
-                </span>
-              </div>
-              <div>
-                <span className="block text-[10.5px] font-semibold text-[#7D7058]">Modal</span>
-                <span className="font-num font-bold text-[#1A1610]">
-                  {formatRupiah(linkedPurchase.nominal)}
-                </span>
-              </div>
-              <div>
-                <span className="block text-[10.5px] font-semibold text-[#7D7058]">Admin</span>
-                <span className="font-num font-bold text-[#7F590C]">
-                  {linkedAdmin > 0 ? formatRupiah(linkedAdmin) : 'Rp 0'}
-                </span>
-              </div>
-              <div>
-                <span className="block text-[10.5px] font-semibold text-[#7D7058]">
-                  Modal + Admin
-                </span>
-                <span className="font-num font-bold text-[#6E4D08]">
-                  {formatRupiah(linkedPurchase.nominal + linkedAdmin)}
-                </span>
-              </div>
-            </div>
+        {hasLinkedPurchase && (
+          <div className="rounded-xl border border-[#E6D6AE] bg-[#FDF9EE] px-3.5 py-2.5 text-[11.5px] font-medium text-[#7F590C]">
+            Terhubung dengan <strong>1. Rekapan Pembelian Emas</strong> ({formatDateID(linkedPurchase!.tanggal)} · {linkedPurchase!.kode}). Perubahan Tanggal, Kode Emas, Berat, Modal, atau Admin otomatis ikut disimpan di Rekapan.
           </div>
         )}
 
-        {!isLinkedLM && (
-          <>
-            <div className="grid grid-cols-2 gap-3">
+        <div className="grid grid-cols-2 gap-3">
+          <div>
+            <label htmlFor="sb-tgl" className={labelCls}>Tanggal Beli</label>
+            <DateInputID id="sb-tgl" value={tanggalBeli} onChange={setTanggalBeli} className={inputCls} required />
+          </div>
+          <div>
+            <label htmlFor="sb-kode" className={labelCls}>
+              {isLM ? 'Kode Emas' : 'Kode / No. Seri'}
+            </label>
+            <input id="sb-kode" type="text" placeholder={isLM ? 'LM-2026-01' : 'SK-100G-01'} value={kode} onChange={(e) => setKode(e.target.value)} className={`${inputCls} font-num`} required />
+          </div>
+        </div>
+        <div className="grid grid-cols-3 gap-3">
+          <div>
+            <label htmlFor="sb-berat" className={labelCls}>Berat (G)</label>
+            <input id="sb-berat" type="number" step="0.001" min="0.001" value={beratGram} onChange={(e) => setBeratGram(e.target.value)} className={`${inputCls} font-num`} required />
+          </div>
+          <div>
+            <label htmlFor="sb-kadar" className={labelCls}>Kadar</label>
+            <input id="sb-kadar" type="text" value={kadar} onChange={(e) => setKadar(e.target.value)} className={`${inputCls} font-num`} />
+          </div>
+          <div>
+            <label htmlFor="sb-supplier" className={labelCls}>Supplier</label>
+            <input id="sb-supplier" type="text" value={supplier} onChange={(e) => setSupplier(e.target.value)} className={inputCls} />
+          </div>
+        </div>
+        <div className={`grid grid-cols-1 gap-3 ${hasLinkedPurchase ? 'sm:grid-cols-3' : ''}`}>
+          <div>
+            <label htmlFor="sb-nominal" className={labelCls}>Nominal Beli</label>
+            <input id="sb-nominal" type="number" min="1" value={nominalBeli} onChange={(e) => setNominalBeli(e.target.value)} className={`${inputCls} font-num font-semibold`} required />
+          </div>
+          {hasLinkedPurchase && (
+            <>
               <div>
-                <label htmlFor="sb-tgl" className={labelCls}>Tanggal Beli</label>
-                <DateInputID id="sb-tgl" value={tanggalBeli} onChange={setTanggalBeli} className={inputCls} required />
+                <label htmlFor="sb-admin" className={labelCls}>Admin Bank (Rp)</label>
+                <input id="sb-admin" type="number" min="0" value={adminFee} onChange={(e) => setAdminFee(e.target.value)} className={`${inputCls} font-num font-semibold text-[#7F590C]`} />
               </div>
               <div>
-                <label htmlFor="sb-kode" className={labelCls}>
-                  {isLM ? 'Kode Emas' : 'Kode / No. Seri'}
-                </label>
-                <input id="sb-kode" type="text" placeholder={isLM ? 'LM-2026-01' : 'SK-100G-01'} value={kode} onChange={(e) => setKode(e.target.value)} className={`${inputCls} font-num`} required />
+                <span className={labelCls}>Modal + Admin</span>
+                <div className="font-num flex h-9 items-center rounded-lg border border-[#E6D6AE] bg-[#FDF9EE] px-3 text-[13px] font-bold text-[#6E4D08]">
+                  {formatRupiah(nominalNum + adminNum)}
+                </div>
               </div>
-            </div>
-            <div className="grid grid-cols-3 gap-3">
-              <div>
-                <label htmlFor="sb-berat" className={labelCls}>Berat (gram)</label>
-                <input id="sb-berat" type="number" step="0.001" min="0.001" value={beratGram} onChange={(e) => setBeratGram(e.target.value)} className={`${inputCls} font-num`} required />
-              </div>
-              <div>
-                <label htmlFor="sb-kadar" className={labelCls}>Kadar</label>
-                <input id="sb-kadar" type="text" value={kadar} onChange={(e) => setKadar(e.target.value)} className={`${inputCls} font-num`} />
-              </div>
-              <div>
-                <label htmlFor="sb-supplier" className={labelCls}>Penjual / Sumber</label>
-                <input id="sb-supplier" type="text" value={supplier} onChange={(e) => setSupplier(e.target.value)} className={inputCls} />
-              </div>
-            </div>
-            <div>
-              <label htmlFor="sb-nominal" className={labelCls}>Total Modal Beli (Rp)</label>
-              <input id="sb-nominal" type="number" min="1" value={nominalBeli} onChange={(e) => setNominalBeli(e.target.value)} className={`${inputCls} font-num font-semibold`} required />
-            </div>
-          </>
-        )}
+            </>
+          )}
+        </div>
 
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
           <div>
@@ -1113,7 +1116,7 @@ function StockBuyModal({
             <input
               id="sb-nota-top"
               type="text"
-              placeholder="Opsional"
+              placeholder="Otomatis LM"
               value={nomorNotaJual}
               onChange={(e) => setNomorNotaJual(e.target.value)}
               className={`${inputCls} font-num`}
@@ -1124,7 +1127,11 @@ function StockBuyModal({
             <input id="sb-brand" type="text" value={brand} onChange={(e) => setBrand(e.target.value)} className={inputCls} />
           </div>
           <div>
-            <label htmlFor="sb-beli-g" className={labelCls}>Beli / Gram (Rp)</label>
+            <label htmlFor="sb-tahun" className={labelCls}>Tahun</label>
+            <input id="sb-tahun" type="text" placeholder="2023-2024" value={tahunSeri} onChange={(e) => setTahunSeri(e.target.value)} className={`${inputCls} font-num`} />
+          </div>
+          <div>
+            <label htmlFor="sb-beli-g" className={labelCls}>Harga Beli/G</label>
             <input
               id="sb-beli-g"
               type="number"
@@ -1134,10 +1141,6 @@ function StockBuyModal({
               onChange={(e) => setHargaBeliPerGram(e.target.value)}
               className={`${inputCls} font-num font-semibold`}
             />
-          </div>
-          <div>
-            <label htmlFor="sb-tahun" className={labelCls}>Tahun / Seri</label>
-            <input id="sb-tahun" type="text" placeholder="2023-2024" value={tahunSeri} onChange={(e) => setTahunSeri(e.target.value)} className={inputCls} />
           </div>
         </div>
 
@@ -1181,7 +1184,7 @@ function StockBuyModal({
             <div className="space-y-3">
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
                 <div>
-                  <label htmlFor="sb-hj-gram" className={labelCls}>Jual / Gram (Rp)</label>
+                  <label htmlFor="sb-hj-gram" className={labelCls}>Harga Jual/G</label>
                   <input
                     id="sb-hj-gram"
                     type="number"
@@ -1201,7 +1204,7 @@ function StockBuyModal({
                   />
                 </div>
                 <div>
-                  <label htmlFor="sb-nom-jual" className={labelCls}>Total Jual (Rp)</label>
+                  <label htmlFor="sb-nom-jual" className={labelCls}>Nominal Jual</label>
                   <input
                     id="sb-nom-jual"
                     type="number"
@@ -1570,6 +1573,7 @@ function StockSellModal({
 interface ExpenseDraftItem {
   key: string;
   kategori: 'CASH' | 'TRANSFER';
+  kodeNota: string;
   keterangan: string;
   penerima: string;
   banyaknya: string;
@@ -1582,6 +1586,7 @@ function makeEmptyExpenseDraftItem(key: string, defaultKategori: 'CASH' | 'TRANS
   return {
     key,
     kategori: defaultKategori,
+    kodeNota: '',
     keterangan: '',
     penerima: '',
     banyaknya: '',
@@ -1638,6 +1643,7 @@ function ExpenseFormModal({
             kategori: String(existing.kategori || '').toUpperCase().includes('TRAN')
               ? 'TRANSFER'
               : 'CASH',
+            kodeNota: existing.kodeNota && existing.kodeNota !== '-' ? existing.kodeNota : '',
             keterangan: existing.keterangan || '',
             penerima: existing.penerima || '',
             banyaknya:
@@ -1748,11 +1754,12 @@ function ExpenseFormModal({
         return;
       }
 
+      const itemNota = it.kodeNota.trim() || cleanNota;
       const entry: ExpenseEntry = {
         id: existing ? existing.id : `${target.toLowerCase()}-${Date.now()}-${i}`,
         no: existing ? existing.no : nextNo + i,
         tanggal,
-        kodeNota: cleanNota,
+        kodeNota: itemNota,
         kategori: isCash ? (isTopUp ? 'SALDO' : '-') : it.kategori,
         keterangan: it.keterangan.trim(),
         penerima: isCash ? it.penerima.trim() || '-' : '-',
@@ -1955,7 +1962,7 @@ function ExpenseFormModal({
                         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                           <div>
                             <label htmlFor={`ex-penerima-${idx}`} className={labelCls}>
-                              Sumber / Disetor Oleh
+                              Sumber
                             </label>
                             <input
                               id={`ex-penerima-${idx}`}
@@ -1966,25 +1973,29 @@ function ExpenseFormModal({
                             />
                           </div>
                           <div>
-                            <label htmlFor={`ex-catatan-${idx}`} className={labelCls}>Catatan Tambahan</label>
+                            <label htmlFor={`ex-no-nota-${idx}`} className={labelCls}>No. Nota</label>
                             <input
-                              id={`ex-catatan-${idx}`}
+                              id={`ex-no-nota-${idx}`}
                               type="text"
-                              value={it.catatan}
-                              onChange={(e) => updateItem(it.key, { catatan: e.target.value })}
-                              className={inputCls}
+                              list="ex-nota-list"
+                              placeholder={kodeNota.trim() || 'SLD-01'}
+                              value={it.kodeNota}
+                              onChange={(e) => updateItem(it.key, { kodeNota: e.target.value })}
+                              className={`${inputCls} font-num`}
                             />
                           </div>
                         </div>
                       ) : (
                         <div>
-                          <label htmlFor={`ex-catatan-${idx}`} className={labelCls}>Catatan Tambahan</label>
+                          <label htmlFor={`ex-no-nota-${idx}`} className={labelCls}>No. Nota</label>
                           <input
-                            id={`ex-catatan-${idx}`}
+                            id={`ex-no-nota-${idx}`}
                             type="text"
-                            value={it.catatan}
-                            onChange={(e) => updateItem(it.key, { catatan: e.target.value })}
-                            className={inputCls}
+                            list="ex-nota-list"
+                            placeholder={kodeNota.trim() || 'CSH-01'}
+                            value={it.kodeNota}
+                            onChange={(e) => updateItem(it.key, { kodeNota: e.target.value })}
+                            className={`${inputCls} font-num`}
                           />
                         </div>
                       )}
@@ -2022,7 +2033,7 @@ function ExpenseFormModal({
                         </div>
                         <div className="sm:col-span-4">
                           <div className="flex items-center justify-between">
-                            <label htmlFor={`ex-nominal-${idx}`} className={labelCls}>Nominal Total (Rp)</label>
+                            <label htmlFor={`ex-nominal-${idx}`} className={labelCls}>Nominal</label>
                             {autoTotalPreview > 0 && (
                               <button
                                 type="button"
@@ -2070,7 +2081,7 @@ function ExpenseFormModal({
                           />
                         </div>
                         <div>
-                          <label htmlFor={`ex-harga-satuan-${idx}`} className={labelCls}>Harga Satuan (Rp)</label>
+                          <label htmlFor={`ex-harga-satuan-${idx}`} className={labelCls}>Harga Satuan</label>
                           <input
                             id={`ex-harga-satuan-${idx}`}
                             type="number"
@@ -2094,13 +2105,15 @@ function ExpenseFormModal({
                           />
                         </div>
                         <div>
-                          <label htmlFor={`ex-catatan-${idx}`} className={labelCls}>Catatan Tambahan</label>
+                          <label htmlFor={`ex-no-nota-${idx}`} className={labelCls}>No. Nota</label>
                           <input
-                            id={`ex-catatan-${idx}`}
+                            id={`ex-no-nota-${idx}`}
                             type="text"
-                            value={it.catatan}
-                            onChange={(e) => updateItem(it.key, { catatan: e.target.value })}
-                            className={inputCls}
+                            list="ex-nota-list"
+                            placeholder={kodeNota.trim() || 'BKS-01'}
+                            value={it.kodeNota}
+                            onChange={(e) => updateItem(it.key, { kodeNota: e.target.value })}
+                            className={`${inputCls} font-num`}
                           />
                         </div>
                       </div>
@@ -2187,7 +2200,7 @@ function NotaPembelianModal({
 
   return (
     <div
-      className="fixed inset-0 z-[75] flex items-center justify-center bg-[#16120B]/65 p-4 backdrop-blur-[2px]"
+      className="fixed inset-0 z-[75] flex items-center justify-center bg-[#16120B]/72 p-4"
       role="dialog"
       aria-modal="true"
       aria-label="Nota Pembelian Emas"
@@ -2413,7 +2426,7 @@ function NotaPembeliModal({
 
   return (
     <div
-      className="fixed inset-0 z-[75] flex items-center justify-center bg-[#16120B]/65 p-4 backdrop-blur-[2px]"
+      className="fixed inset-0 z-[75] flex items-center justify-center bg-[#16120B]/72 p-4"
       role="dialog"
       aria-modal="true"
       aria-label="Nota Pembeli"

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { User } from 'firebase/auth';
 import {
   AlertTriangle,
+  ArrowLeftRight,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -11,8 +12,18 @@ import {
   LogOut,
   RefreshCw,
   Search,
+  Trash2,
+  UserPlus,
+  Users,
   X,
 } from 'lucide-react';
+import {
+  AllowedEmailMember,
+  inviteWorkspaceEmail,
+  listAllowedEmailMembers,
+  removeWorkspaceEmail,
+  WorkspaceInviteInfo,
+} from '../services/firestoreLedger';
 import {
   AuthExpiredError,
   DriveSpreadsheetFile,
@@ -37,8 +48,12 @@ interface GoogleSyncModalProps {
   isSigningIn: boolean;
   authNotice: string | null;
   onSignIn: () => Promise<void>;
+  onSwitchAccount?: () => Promise<void>;
   onSignOut: () => Promise<void>;
   onAuthExpired: () => void;
+  sharedWorkspace?: WorkspaceInviteInfo | null;
+  usePersonalWorkspace?: boolean;
+  onTogglePersonalWorkspace?: (usePersonal: boolean) => void;
   linkedSpreadsheet: SpreadsheetMeta | null;
   onLinkSpreadsheet: (meta: SpreadsheetMeta | null) => void;
   state: LedgerState;
@@ -103,8 +118,12 @@ export function GoogleSyncModal({
   isSigningIn,
   authNotice,
   onSignIn,
+  onSwitchAccount,
   onSignOut,
   onAuthExpired,
+  sharedWorkspace,
+  usePersonalWorkspace = false,
+  onTogglePersonalWorkspace,
   linkedSpreadsheet,
   onLinkSpreadsheet,
   state,
@@ -123,6 +142,13 @@ export function GoogleSyncModal({
   const [selectedTabs, setSelectedTabs] = useState<Partial<Record<SyncTabKey, boolean>>>({});
   const [expandedPreviewKey, setExpandedPreviewKey] = useState<SyncTabKey | null>(null);
   const [manualId, setManualId] = useState('');
+  const [showSharePanel, setShowSharePanel] = useState(false);
+  const [allowedMembers, setAllowedMembers] = useState<AllowedEmailMember[]>([]);
+  const [loadingMembers, setLoadingMembers] = useState(false);
+  const [inviteEmailInput, setInviteEmailInput] = useState('');
+  const [inviteBusy, setInviteBusy] = useState(false);
+  const [inviteError, setInviteError] = useState<string | null>(null);
+  const [inviteSuccess, setInviteSuccess] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -166,6 +192,81 @@ export function GoogleSyncModal({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, accessToken]);
+
+  useEffect(() => {
+    setFiles([]);
+    setAllowedMembers([]);
+    setInviteError(null);
+    setInviteSuccess(null);
+    setError(null);
+    setSuccessMsg(null);
+    setPullPreview(null);
+    setPendingConfirm(null);
+    setExpandedPreviewKey(null);
+  }, [user?.uid]);
+
+  const isViewingOwnerWorkspace = Boolean(user && (!sharedWorkspace || usePersonalWorkspace));
+
+  const loadAllowedMembers = async () => {
+    if (!user) return;
+    setLoadingMembers(true);
+    setInviteError(null);
+    try {
+      const list = await listAllowedEmailMembers(user.uid);
+      setAllowedMembers(list);
+    } catch (err) {
+      setInviteError(
+        err instanceof Error ? err.message : 'Gagal memuat daftar email yang diizinkan.'
+      );
+    } finally {
+      setLoadingMembers(false);
+    }
+  };
+
+  useEffect(() => {
+    if (open && showSharePanel && isViewingOwnerWorkspace && user) {
+      void loadAllowedMembers();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, showSharePanel, isViewingOwnerWorkspace, user?.uid]);
+
+  const handleAddAllowedEmail = async () => {
+    if (!user || inviteBusy) return;
+    setInviteBusy(true);
+    setInviteError(null);
+    setInviteSuccess(null);
+    try {
+      const created = await inviteWorkspaceEmail(user, inviteEmailInput);
+      setAllowedMembers((prev) => {
+        const next = prev.filter((m) => m.emailKey !== created.emailKey);
+        return [...next, created].sort((a, b) => a.email.localeCompare(b.email));
+      });
+      setInviteEmailInput('');
+      setInviteSuccess(
+        `${created.email} diizinkan sinkron data Firestore. Pastikan file Google Sheets juga dibagikan sebagai Editor ke email tersebut.`
+      );
+    } catch (err) {
+      setInviteError(err instanceof Error ? err.message : 'Gagal menambahkan email.');
+    } finally {
+      setInviteBusy(false);
+    }
+  };
+
+  const handleRemoveAllowedEmail = async (email: string) => {
+    if (!user || inviteBusy) return;
+    setInviteBusy(true);
+    setInviteError(null);
+    setInviteSuccess(null);
+    try {
+      await removeWorkspaceEmail(user.uid, email);
+      setAllowedMembers((prev) => prev.filter((m) => m.email !== email));
+      setInviteSuccess(`Akses untuk ${email} dicabut.`);
+    } catch (err) {
+      setInviteError(err instanceof Error ? err.message : 'Gagal menghapus akses email.');
+    } finally {
+      setInviteBusy(false);
+    }
+  };
 
   if (!open) return null;
 
@@ -286,7 +387,7 @@ export function GoogleSyncModal({
 
   return (
     <div
-      className="fixed inset-0 z-[75] flex items-center justify-center bg-[#16120B]/65 p-4 backdrop-blur-[2px]"
+      className="fixed inset-0 z-[75] flex items-center justify-center bg-[#16120B]/72 p-4"
       role="dialog"
       aria-modal="true"
       aria-label="Sinkronisasi Google Drive & Google Sheets"
@@ -349,12 +450,29 @@ export function GoogleSyncModal({
                   {authNotice}
                 </p>
               )}
-              <div className="mt-5 flex justify-center">
+              <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
                 <OfficialGoogleSignInButton
                   onClick={() => void onSignIn()}
                   disabled={isSigningIn}
-                  label={isSigningIn ? 'Menghubungkan...' : 'Sign in with Google'}
+                  label={
+                    isSigningIn
+                      ? 'Menghubungkan...'
+                      : user && !accessToken
+                        ? 'Izinkan Ulang Akun Ini'
+                        : 'Sign in with Google'
+                  }
                 />
+                {user && !accessToken && onSwitchAccount && (
+                  <button
+                    type="button"
+                    disabled={isSigningIn}
+                    onClick={() => void onSwitchAccount()}
+                    className="inline-flex h-11 items-center justify-center gap-2 rounded-lg border border-[#DED6C5] bg-white px-4 text-[13px] font-semibold text-[#3C3325] transition hover:bg-[#F5F1E8] disabled:opacity-60"
+                  >
+                    <ArrowLeftRight className="h-4 w-4" />
+                    Masuk Gmail Lain
+                  </button>
+                )}
               </div>
               <p className="mt-4 text-[11px] text-[#8A7C64]">
                 Data lokal Anda tetap aman dan tidak akan berubah sebelum Anda menekan tombol konfirmasi tarik data.
@@ -370,15 +488,168 @@ export function GoogleSyncModal({
                   </p>
                   <p className="truncate text-[11px] text-[#6B5F49]">{user.email}</p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => void onSignOut()}
-                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#DED6C5] bg-white px-3 text-[12px] font-semibold text-[#5C513D] hover:bg-[#EFE8DA]"
-                >
-                  <LogOut className="h-3.5 w-3.5" />
-                  Keluar
-                </button>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  {onSwitchAccount && (
+                    <button
+                      type="button"
+                      disabled={isSigningIn}
+                      onClick={() => void onSwitchAccount()}
+                      className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#DED6C5] bg-white px-3 text-[12px] font-semibold text-[#1A1610] hover:bg-[#EFE8DA] disabled:opacity-60"
+                    >
+                      <ArrowLeftRight className="h-3.5 w-3.5" />
+                      Ganti Akun
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => void onSignOut()}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#DED6C5] bg-white px-3 text-[12px] font-semibold text-[#5C513D] hover:bg-[#EFE8DA]"
+                  >
+                    <LogOut className="h-3.5 w-3.5" />
+                    Keluar
+                  </button>
+                </div>
               </div>
+
+              {/* Shared workspace indicator */}
+              {sharedWorkspace && (
+                <div
+                  className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-4 py-2.5 text-[12px] ${
+                    !usePersonalWorkspace
+                      ? 'border-emerald-200 bg-emerald-50 text-[#145337]'
+                      : 'border-amber-200 bg-amber-50 text-amber-900'
+                  }`}
+                >
+                  <div className="flex min-w-0 items-center gap-2">
+                    <Users className="h-4 w-4 shrink-0" />
+                    <span className="truncate">
+                      {!usePersonalWorkspace ? (
+                        <>
+                          Terhubung ke data bersama:{' '}
+                          <strong>{sharedWorkspace.ownerEmail}</strong>
+                        </>
+                      ) : (
+                        <>
+                          Mode data pribadi (akses bersama dari{' '}
+                          <strong>{sharedWorkspace.ownerEmail}</strong> tersedia)
+                        </>
+                      )}
+                    </span>
+                  </div>
+                  {onTogglePersonalWorkspace && (
+                    <button
+                      type="button"
+                      onClick={() => onTogglePersonalWorkspace(!usePersonalWorkspace)}
+                      className="shrink-0 rounded-lg border border-current/25 bg-white/80 px-2.5 py-1 text-[11.5px] font-bold hover:bg-white"
+                    >
+                      {!usePersonalWorkspace ? 'Pakai Data Pribadi' : 'Pakai Data Bersama'}
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {/* Owner-only Firestore email allowlist panel */}
+              {isViewingOwnerWorkspace && (
+                <div className="rounded-xl border border-[#E6DFD0] bg-[#FDFBF7]">
+                  <button
+                    type="button"
+                    onClick={() => setShowSharePanel((prev) => !prev)}
+                    className="flex w-full items-center justify-between gap-2 px-4 py-2.5 text-left text-[12.5px] font-bold text-[#1A1610] hover:bg-[#FAF7F0]"
+                  >
+                    <span className="flex items-center gap-2">
+                      <Users className="h-4 w-4 text-[#9F710F]" />
+                      Akses Email / Gmail Lain (Sinkron Firestore)
+                      {allowedMembers.length > 0 && (
+                        <span className="rounded bg-[#EEF6F1] px-1.5 py-0.5 text-[10.5px] font-bold text-[#16794B]">
+                          {allowedMembers.length} email
+                        </span>
+                      )}
+                    </span>
+                    {showSharePanel ? (
+                      <ChevronUp className="h-4 w-4 text-[#6B5F49]" />
+                    ) : (
+                      <ChevronDown className="h-4 w-4 text-[#6B5F49]" />
+                    )}
+                  </button>
+
+                  {showSharePanel && (
+                    <div className="space-y-3 border-t border-[#EFE8DA] px-4 py-3 text-[12px]">
+                      <p className="text-[11.5px] leading-relaxed text-[#5C513D]">
+                        Tambahkan email Gmail lain agar dapat login dan menyinkronkan data{' '}
+                        <strong>Firestore</strong> yang sama. Untuk sinkron{' '}
+                        <strong>Google Sheets</strong>, bagikan juga file spreadsheet sebagai{' '}
+                        <strong>Editor</strong> ke email tersebut.
+                      </p>
+
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          void handleAddAllowedEmail();
+                        }}
+                        className="flex flex-col gap-2 sm:flex-row"
+                      >
+                        <input
+                          type="email"
+                          value={inviteEmailInput}
+                          onChange={(e) => setInviteEmailInput(e.target.value)}
+                          placeholder="contoh: staf.semurni@gmail.com"
+                          className="h-9 flex-1 rounded-lg border border-[#DED6C5] bg-white px-3 text-[12px] text-[#1A1610] focus:border-[#B88719] focus:outline-none"
+                        />
+                        <button
+                          type="submit"
+                          disabled={inviteBusy || !inviteEmailInput.trim()}
+                          className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg bg-[#16794B] px-3.5 text-[12px] font-bold text-white hover:bg-[#146A42] disabled:opacity-50"
+                        >
+                          <UserPlus className="h-3.5 w-3.5" />
+                          {inviteBusy ? 'Menyimpan...' : 'Tambah'}
+                        </button>
+                      </form>
+
+                      {inviteError && (
+                        <p className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-[11.5px] text-[#B91C1C]">
+                          {inviteError}
+                        </p>
+                      )}
+                      {inviteSuccess && (
+                        <p className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-[11.5px] text-[#16794B]">
+                          {inviteSuccess}
+                        </p>
+                      )}
+
+                      {loadingMembers ? (
+                        <p className="py-2 text-[11.5px] text-[#7D7058]">Memuat daftar email...</p>
+                      ) : allowedMembers.length === 0 ? (
+                        <p className="py-1 text-[11.5px] text-[#7D7058]">
+                          Belum ada email tambahan yang diizinkan.
+                        </p>
+                      ) : (
+                        <ul className="space-y-1.5">
+                          {allowedMembers.map((member) => (
+                            <li
+                              key={member.emailKey}
+                              className="flex items-center justify-between gap-2 rounded-lg bg-white px-3 py-2 ring-1 ring-[#EAE2D1]"
+                            >
+                              <span className="min-w-0 truncate font-medium text-[#1A1610]">
+                                {member.email}
+                              </span>
+                              <button
+                                type="button"
+                                disabled={inviteBusy}
+                                onClick={() => void handleRemoveAllowedEmail(member.email)}
+                                aria-label={`Hapus akses ${member.email}`}
+                                className="inline-flex shrink-0 items-center gap-1 rounded-md border border-red-200 bg-red-50 px-2 py-1 text-[11px] font-semibold text-[#B91C1C] hover:bg-red-100 disabled:opacity-50"
+                              >
+                                <Trash2 className="h-3 w-3" />
+                                Hapus
+                              </button>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
 
               {error && (
                 <div className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-[12.5px] text-[#B91C1C]">
@@ -589,10 +860,10 @@ export function GoogleSyncModal({
                     <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-[#9F710F]" />
                     <div>
                       <h4 className="text-[14px] font-bold text-[#1A1610]">
-                        {`Perbarui Spreadsheet "${linkedSpreadsheet?.title}" di Google Sheets?`}
+                        {`Kirim Input Baru ke "${linkedSpreadsheet?.title}"?`}
                       </h4>
                       <p className="mt-1 text-[12.5px] leading-relaxed text-[#4B4131]">
-                        {`Seluruh baris data saat ini (${state.purchases.length} pembelian, ${state.catatanMasak.length} masak, ${state.stockLM.length} LM, ${state.stockSilver.length} Silver, ${state.pengeluaranCash.length} cash, ${state.pengeluaranBekasi.length} bekasi) akan ditulis ulang ke tab yang cocok pada spreadsheet Google Anda.`}
+                        {`Angka, format, dan rumus yang sudah ada di Google Sheets tidak akan diubah atau dihapus. Baris baru akan mengikuti urutan kolom, format, dropdown, dan rumus dari baris di atasnya.`}
                       </p>
                     </div>
                   </div>
